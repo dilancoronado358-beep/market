@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useStore } from '../../context/StoreContext';
 import { useAuth } from '../../context/AuthContext';
 import { Product, Customer, Sale } from '../../types/database';
@@ -23,6 +23,9 @@ import {
   Receipt,
   UserPlus,
   Camera,
+  X,
+  Check,
+  ChevronDown,
 } from 'lucide-react';
 import { BarcodeScannerModal } from '../../components/common/BarcodeScannerModal';
 import { clsx } from 'clsx';
@@ -34,6 +37,13 @@ interface CartItem {
   discountPercent: number;
 }
 
+const normalizeSearchText = (value?: string | null): string =>
+  (value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+
 export const PointOfSale: React.FC = () => {
   const { products, customers, cashSessions, processSale, createCustomer } = useStore();
   const { user, hasPermission } = useAuth();
@@ -42,6 +52,9 @@ export const PointOfSale: React.FC = () => {
   const [productSearch, setProductSearch] = useState('');
   const [cart, setCart] = useState<CartItem[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('cust-cf');
+  const [customerSearchQuery, setCustomerSearchQuery] = useState('');
+  const [isCustomerDropdownOpen, setIsCustomerDropdownOpen] = useState(false);
+  const [highlightedCustomerIdx, setHighlightedCustomerIdx] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState<'efectivo' | 'tarjeta' | 'transferencia' | 'mixto'>('efectivo');
   const [amountPaid, setAmountPaid] = useState<number>(0);
   const [saleNotes, setSaleNotes] = useState('');
@@ -63,6 +76,102 @@ export const PointOfSale: React.FC = () => {
   const [isSavingCustomer, setIsSavingCustomer] = useState(false);
 
   const barcodeInputRef = useRef<HTMLInputElement>(null);
+  const customerSearchContainerRef = useRef<HTMLDivElement>(null);
+
+  // Deduplicar clientes (evitar duplicados de Consumidor Final)
+  const uniqueCustomers = useMemo(() => {
+    const byIdNum = new Map<string, Customer>();
+    for (const c of customers) {
+      const key = (c.identification_number || c.id).trim();
+      const existing = byIdNum.get(key);
+      if (!existing || (existing.id === 'cust-cf' && c.id !== 'cust-cf')) {
+        byIdNum.set(key, c);
+      }
+    }
+    return Array.from(byIdNum.values());
+  }, [customers]);
+
+  const defaultConsumidorFinal = useMemo(
+    () =>
+      uniqueCustomers.find(
+        (c) =>
+          c.identification_type === 'consumidor_final' ||
+          c.identification_number === '9999999999999'
+      ) || uniqueCustomers[0],
+    [uniqueCustomers]
+  );
+
+  // Cliente actualmente asignado al ticket
+  const selectedCustomer = useMemo(() => {
+    const exact = uniqueCustomers.find((c) => c.id === selectedCustomerId);
+    if (exact) return exact;
+    if (selectedCustomerId === 'cust-cf' && defaultConsumidorFinal) {
+      return defaultConsumidorFinal;
+    }
+    return defaultConsumidorFinal || uniqueCustomers[0] || null;
+  }, [uniqueCustomers, selectedCustomerId, defaultConsumidorFinal]);
+
+  // Sincronizar ID real cuando cargan clientes de Supabase
+  useEffect(() => {
+    if (selectedCustomer && selectedCustomer.id !== selectedCustomerId) {
+      setSelectedCustomerId(selectedCustomer.id);
+    }
+  }, [selectedCustomer, selectedCustomerId]);
+
+  // Cerrar lista desplegable de clientes al hacer clic fuera
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        customerSearchContainerRef.current &&
+        !customerSearchContainerRef.current.contains(event.target as Node)
+      ) {
+        setIsCustomerDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // Filtrado de clientes por nombre o número de cédula/RUC (insensible a tildes y mayúsculas)
+  const filteredCustomers = useMemo(() => {
+    const term = normalizeSearchText(customerSearchQuery);
+    if (!term) return uniqueCustomers;
+    const digitsOnly = term.replace(/\D/g, '');
+    return uniqueCustomers.filter((c) => {
+      const nameNorm = normalizeSearchText(c.full_name);
+      const idNorm = normalizeSearchText(c.identification_number);
+      const phoneNorm = normalizeSearchText(c.phone);
+      return (
+        nameNorm.includes(term) ||
+        idNorm.includes(term) ||
+        (digitsOnly.length > 0 && idNorm.includes(digitsOnly)) ||
+        (phoneNorm && phoneNorm.includes(term))
+      );
+    });
+  }, [uniqueCustomers, customerSearchQuery]);
+
+  const handleSelectCustomer = (customer: Customer) => {
+    setSelectedCustomerId(customer.id);
+    setCustomerSearchQuery('');
+    setIsCustomerDropdownOpen(false);
+    setHighlightedCustomerIdx(0);
+  };
+
+  const handleOpenNewCustomerWithPrefill = (prefill?: string) => {
+    const cleaned = (prefill || '').trim();
+    if (cleaned) {
+      if (/^\d+$/.test(cleaned)) {
+        setNewCustType(cleaned.length > 10 ? 'ruc' : 'cedula');
+        setNewCustId(cleaned.slice(0, 13));
+        setNewCustName('');
+      } else {
+        setNewCustName(cleaned.toUpperCase());
+        setNewCustId('');
+      }
+    }
+    setIsCustomerDropdownOpen(false);
+    setIsNewCustomerModalOpen(true);
+  };
 
   const handleCreateQuickCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,6 +210,7 @@ export const PointOfSale: React.FC = () => {
       toast.success(`Cliente ${cleanName} registrado y seleccionado`);
       if (created && created.id) {
         setSelectedCustomerId(created.id);
+        setCustomerSearchQuery('');
       }
       // Limpiar formulario y cerrar modal
       setNewCustId('');
@@ -234,7 +344,7 @@ export const PointOfSale: React.FC = () => {
 
     try {
       const sale = await processSale({
-        customerId: selectedCustomerId,
+        customerId: selectedCustomer?.id || selectedCustomerId,
         sessionId: activeSession?.id,
         items: cart.map((i) => ({
           productId: i.product.id,
@@ -430,8 +540,8 @@ export const PointOfSale: React.FC = () => {
             </span>
           </div>
 
-          {/* Selector de Cliente */}
-          <div className="space-y-1">
+          {/* Buscador y Selector de Cliente por Nombre o Cédula/RUC */}
+          <div className="space-y-1.5" ref={customerSearchContainerRef}>
             <div className="flex items-center justify-between">
               <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1">
                 <User className="w-3.5 h-3.5 text-slate-400" />
@@ -439,23 +549,166 @@ export const PointOfSale: React.FC = () => {
               </label>
               <button
                 type="button"
-                onClick={() => setIsNewCustomerModalOpen(true)}
+                onClick={() => handleOpenNewCustomerWithPrefill(customerSearchQuery)}
                 className="text-[11px] font-semibold text-brand-600 hover:text-brand-700 flex items-center gap-0.5"
               >
                 <Plus className="w-3 h-3" /> Nuevo
               </button>
             </div>
-            <select
-              value={selectedCustomerId}
-              onChange={(e) => setSelectedCustomerId(e.target.value)}
-              className="input-field py-2 text-xs"
-            >
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.full_name} ({c.identification_number})
-                </option>
-              ))}
-            </select>
+
+            {/* Campo Buscador */}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+              <input
+                type="text"
+                value={customerSearchQuery}
+                onFocus={() => setIsCustomerDropdownOpen(true)}
+                onChange={(e) => {
+                  setCustomerSearchQuery(e.target.value);
+                  setIsCustomerDropdownOpen(true);
+                  setHighlightedCustomerIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  if (!isCustomerDropdownOpen && (e.key === 'ArrowDown' || e.key === 'Enter')) {
+                    setIsCustomerDropdownOpen(true);
+                    return;
+                  }
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setHighlightedCustomerIdx((idx) =>
+                      filteredCustomers.length > 0 ? (idx + 1) % filteredCustomers.length : 0
+                    );
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setHighlightedCustomerIdx((idx) =>
+                      filteredCustomers.length > 0
+                        ? (idx - 1 + filteredCustomers.length) % filteredCustomers.length
+                        : 0
+                    );
+                  } else if (e.key === 'Enter') {
+                    if (isCustomerDropdownOpen && filteredCustomers[highlightedCustomerIdx]) {
+                      e.preventDefault();
+                      handleSelectCustomer(filteredCustomers[highlightedCustomerIdx]);
+                    }
+                  } else if (e.key === 'Escape') {
+                    setIsCustomerDropdownOpen(false);
+                  }
+                }}
+                placeholder="Buscar cliente por nombre o cédula / RUC..."
+                aria-label="Buscar cliente por nombre o cédula"
+                className="w-full pl-8 pr-14 py-2 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition-all"
+              />
+              <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                {customerSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomerSearchQuery('');
+                      setHighlightedCustomerIdx(0);
+                    }}
+                    className="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                    title="Limpiar búsqueda"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsCustomerDropdownOpen((open) => !open)}
+                  className="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  title="Ver listado de clientes"
+                >
+                  <ChevronDown
+                    className={clsx(
+                      'w-3.5 h-3.5 transition-transform duration-150',
+                      isCustomerDropdownOpen && 'rotate-180'
+                    )}
+                  />
+                </button>
+              </div>
+
+              {/* Resultados del Buscador */}
+              {isCustomerDropdownOpen && (
+                <div className="absolute left-0 right-0 mt-1 z-30 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredCustomers.length > 0 ? (
+                    filteredCustomers.map((c, idx) => {
+                      const isSelected = selectedCustomer?.id === c.id;
+                      const isHighlighted = idx === highlightedCustomerIdx;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onMouseEnter={() => setHighlightedCustomerIdx(idx)}
+                          onClick={() => handleSelectCustomer(c)}
+                          className={clsx(
+                            'w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors text-xs',
+                            isSelected
+                              ? 'bg-brand-50/80 dark:bg-brand-950/50 text-brand-800 dark:text-brand-300'
+                              : isHighlighted
+                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
+                              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold truncate">{c.full_name}</p>
+                            <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                              {c.identification_type === 'consumidor_final'
+                                ? 'C. Final'
+                                : c.identification_type === 'ruc'
+                                ? 'RUC'
+                                : c.identification_type === 'pasaporte'
+                                ? 'Pas.'
+                                : 'CI'}
+                              : {c.identification_number}
+                            </p>
+                          </div>
+                          {isSelected && <Check className="w-4 h-4 text-brand-600 shrink-0" />}
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <div className="p-3 text-center space-y-2 text-xs">
+                      <p className="text-slate-500 dark:text-slate-400">
+                        No se encontró ningún cliente para "{customerSearchQuery}".
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenNewCustomerWithPrefill(customerSearchQuery)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-brand-50 dark:bg-brand-950 text-brand-700 dark:text-brand-300 font-semibold hover:bg-brand-100 transition-colors"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>Registrar "{customerSearchQuery.trim()}"</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Cliente Seleccionado Actualmente */}
+            {selectedCustomer && (
+              <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-850 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]">
+                <div className="min-w-0 flex items-center gap-1.5">
+                  <CheckCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                    {selectedCustomer.full_name}
+                  </span>
+                  <span className="font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                    ({selectedCustomer.identification_number})
+                  </span>
+                </div>
+                {defaultConsumidorFinal && selectedCustomer.id !== defaultConsumidorFinal.id && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectCustomer(defaultConsumidorFinal)}
+                    className="text-[10px] font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 shrink-0 underline"
+                    title="Cambiar a Consumidor Final"
+                  >
+                    C. Final
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

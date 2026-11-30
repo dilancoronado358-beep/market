@@ -15,6 +15,7 @@ interface StoreContextType extends DatabaseSnapshot {
   createProduct: (data: any, initialStock: number) => Promise<any>;
   updateProduct: (id: string, updates: any, reason: string) => Promise<any>;
   createSupplierVisit: (data: any) => Promise<any>;
+  updateSupplierVisit: (visitId: string, updates: any) => Promise<any>;
   addVisitReceiptItem: (visitId: string, itemData: any) => Promise<any>;
   createProductFromVisit: (visitId: string, productData: any, receiptData: any) => Promise<any>;
   reportSupplierIncident: (data: any) => any;
@@ -22,7 +23,7 @@ interface StoreContextType extends DatabaseSnapshot {
   processSupplierExchange: (data: any) => any;
   createSupplierReplacement: (data: any) => any;
   fulfillSupplierReplacement: (replacementId: string, qtyDelivered: number) => any;
-  closeSupplierVisit: (visitId: string, notes: string) => any;
+  closeSupplierVisit: (visitId: string, notes: string, extra?: any) => any;
   processSale: (data: any) => Promise<any>;
   cancelSale: (saleId: string, reason: string) => Promise<any>;
   openCashSession: (registerCode: string, openingFloat: number, notes: string) => any;
@@ -135,10 +136,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           try {
             const visit = await db.createSupplierVisit(data, currentUserId, currentUserName);
             setSnapshot(db.getSnapshot());
-            toast.success(`Visita ${visit.visit_number} registrada en Supabase.`);
+            toast.success(`Visita ${visit.visit_number} registrada correctamente.`);
             return visit;
           } catch (e: any) {
             toast.error(e.message || 'Error al registrar visita');
+            throw e;
+          }
+        },
+        updateSupplierVisit: async (visitId, updates) => {
+          try {
+            const visit = await db.updateSupplierVisit(visitId, updates, currentUserId, currentUserName);
+            setSnapshot(db.getSnapshot());
+            toast.success(`Expediente ${visit.visit_number} actualizado correctamente.`);
+            return visit;
+          } catch (e: any) {
+            toast.error(e.message || 'Error al actualizar visita');
             throw e;
           }
         },
@@ -219,9 +231,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             throw e;
           }
         },
-        closeSupplierVisit: (visitId, notes) => {
+        closeSupplierVisit: (visitId, notes, extra) => {
           try {
-            const visit = db.closeSupplierVisit(visitId, notes, currentUserId, currentUserName);
+            const visit = db.closeSupplierVisit(visitId, notes, currentUserId, currentUserName, extra);
             setSnapshot(db.getSnapshot());
             toast.success(`Visita ${visit.visit_number} finalizada y acta digital generada.`);
             return visit;

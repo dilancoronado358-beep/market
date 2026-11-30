@@ -421,7 +421,13 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Rep: {v.sales_rep_name} • Ref: {v.invoice_or_doc_ref || 'S/N'}
+                    {Number(v.payment_amount || 0) > 0 && ` • Pago: $${Number(v.payment_amount).toFixed(2)}`}
                   </p>
+                  {v.next_visit_date && (
+                    <p className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                      Próxima visita: {v.next_visit_date}
+                    </p>
+                  )}
                 </div>
 
                 <div className="text-right">

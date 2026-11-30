@@ -85,6 +85,10 @@ export const ReportsView: React.FC = () => {
           Salida: v.check_out_time ? new Date(v.check_out_time).toLocaleString('es-EC') : 'En curso',
           Estado: v.status,
           'Factura Ref': v.invoice_or_doc_ref || 'S/N',
+          'Monto Factura ($)': Number(v.invoice_amount || 0).toFixed(2),
+          'Pago Proveedor ($)': Number(v.payment_amount || 0).toFixed(2),
+          'Forma Pago': v.payment_method || 'pendiente',
+          'Próxima Visita': v.next_visit_date || 'Sin programar',
           'Con Daños': v.has_incidents ? 'SÍ' : 'NO',
         };
       });
@@ -216,6 +220,26 @@ export const ReportsView: React.FC = () => {
       header: 'Fecha Llegada',
       sortable: true,
       render: (v) => <span className="text-xs text-slate-500">{new Date(v.check_in_time).toLocaleString('es-EC')}</span>,
+    },
+    {
+      key: 'payment_amount',
+      header: 'Pago Factura',
+      sortable: true,
+      render: (v) => (
+        <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+          ${Number(v.payment_amount || 0).toFixed(2)}
+        </span>
+      ),
+    },
+    {
+      key: 'next_visit_date',
+      header: 'Próxima Visita',
+      sortable: true,
+      render: (v) => (
+        <span className="text-xs font-medium text-blue-600 dark:text-blue-400">
+          {v.next_visit_date || 'Sin programar'}
+        </span>
+      ),
     },
     {
       key: 'status',

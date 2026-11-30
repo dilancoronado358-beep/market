@@ -171,6 +171,15 @@ export interface Product {
   updated_at: string;
 }
 
+export type SupplierPaymentMethod =
+  | 'efectivo'
+  | 'transferencia'
+  | 'cheque'
+  | 'credito'
+  | 'pendiente';
+
+export type SupplierPaymentStatus = 'pagado' | 'parcial' | 'pendiente';
+
 export interface SupplierVisit {
   id: string;
   visit_number: string;
@@ -181,6 +190,14 @@ export interface SupplierVisit {
   receiver_user_id: string;
   reason: string;
   invoice_or_doc_ref?: string;
+  invoice_amount?: number;
+  payment_amount?: number;
+  payment_method?: SupplierPaymentMethod;
+  payment_status?: SupplierPaymentStatus;
+  payment_reference?: string;
+  paid_at?: string;
+  next_visit_date?: string;
+  next_visit_notes?: string;
   status: VisitStatus;
   notes?: string;
   has_incidents: boolean;

@@ -338,6 +338,15 @@ export const SuppliersList: React.FC = () => {
                         <p className="text-slate-500 text-[11px]">
                           Vendedor: {v.sales_rep_name} • Fecha: {new Date(v.check_in_time).toLocaleString('es-EC')}
                         </p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Pago: <span className="font-mono font-bold text-emerald-600">${Number(v.payment_amount || 0).toFixed(2)}</span>
+                          {Number(v.invoice_amount || 0) > 0 && ` / $${Number(v.invoice_amount).toFixed(2)}`}
+                          {v.next_visit_date && (
+                            <span className="ml-2 text-blue-600 dark:text-blue-400 font-semibold">
+                              • Próx. Visita: {v.next_visit_date}
+                            </span>
+                          )}
+                        </p>
                       </div>
                       <Badge variant={v.status === 'finalizada' ? 'success' : 'warning'}>
                         {v.status.replace('_', ' ')}

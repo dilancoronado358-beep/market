@@ -54,6 +54,19 @@ export function generateActaVisitaPdf(params: {
   y += 6;
   doc.text(`Motivo: ${v.reason}`, 14, y);
 
+  y += 6;
+  const invAmt = Number(v.invoice_amount || 0);
+  const payAmt = Number(v.payment_amount || 0);
+  const payBal = Math.max(0, Number((invAmt - payAmt).toFixed(2)));
+  doc.text(
+    `Pago Factura: $${payAmt.toFixed(2)}${invAmt > 0 ? ` / $${invAmt.toFixed(2)} (Saldo: $${payBal.toFixed(2)})` : ''} — Método: ${(v.payment_method || 'pendiente').toUpperCase()}`,
+    14,
+    y
+  );
+
+  y += 6;
+  doc.text(`Próxima Visita: ${v.next_visit_date || 'Sin programar'}${v.next_visit_notes ? ` (${v.next_visit_notes})` : ''}`, 14, y);
+
   // 1. Mercadería Recibida
   y += 10;
   doc.setFont('helvetica', 'bold');

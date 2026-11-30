@@ -378,4 +378,103 @@ describe('ERP / POS Ecuador — Suite de Pruebas de Integridad de Negocio', () =
     const hasLog = logs.some((l) => l.action.includes('VENTA') || l.action.includes('VISITA') || l.action.includes('CREACION'));
     expect(hasLog).toBe(true);
   });
+
+  // 18. Registro completo de llegada de proveedor: pago factura, próxima visita y productos en mal estado / reposición
+  it('18. Debe guardar llegada de proveedor con monto de pago de factura, próxima visita y reposición de productos en mal estado', async () => {
+    const prod = db.getSnapshot().products[0];
+    const initialStock = prod.current_stock;
+    const initialQuarantine = prod.quarantine_stock || 0;
+
+    const visit = await db.createSupplierVisit(
+      {
+        supplier_id: '6d1da238-b55b-4f3f-9f81-23b03d172148',
+        sales_rep_name: 'Esteban Carrera',
+        reason: 'Entrega semanal y revisión de averías',
+        invoice_or_doc_ref: 'FAC-001-002-000555',
+        invoice_amount: 250.00,
+        payment_amount: 150.00,
+        payment_method: 'transferencia',
+        payment_reference: 'TRF-8821',
+        next_visit_date: '2026-12-07',
+        next_visit_notes: 'Traer saldo de reposición y pedido',
+        damaged_items: [
+          {
+            product_id: prod.id,
+            affected_qty: 3,
+            damage_reason: 'Envases rotos en transporte',
+            lot_number: 'L-2026-Z',
+            schedule_replacement: true,
+            expected_delivery_date: '2026-12-07',
+          },
+        ],
+      },
+      'd0000000-0000-0000-0000-000000000001',
+      'Administrador Principal'
+    );
+
+    expect(visit.id).toBeDefined();
+    expect(visit.invoice_amount).toBe(250.00);
+    expect(visit.payment_amount).toBe(150.00);
+    expect(visit.payment_status).toBe('parcial');
+    expect(visit.payment_method).toBe('transferencia');
+    expect(visit.next_visit_date).toBe('2026-12-07');
+    expect(visit.has_incidents).toBe(true);
+    expect(visit.has_replacements_pending).toBe(true);
+
+    // Verificar cuarentena incrementada e incidencia + reposición vinculadas
+    const updatedProd = db.getSnapshot().products.find((p) => p.id === prod.id)!;
+    expect(updatedProd.quarantine_stock).toBe(initialQuarantine + 3);
+
+    const linkedIncident = db.getSnapshot().incidents.find((i) => i.visit_id === visit.id)!;
+    expect(linkedIncident).toBeDefined();
+    expect(linkedIncident.status).toBe('pendiente_reposicion');
+
+    const linkedRep = db.getSnapshot().replacements.find((r) => r.origin_incident_id === linkedIncident.id)!;
+    expect(linkedRep).toBeDefined();
+    expect(linkedRep.agreed_qty).toBe(3);
+    expect(linkedRep.expected_delivery_date).toBe('2026-12-07');
+
+    // Actualizar pago a monto total y nueva fecha de próxima visita
+    const updatedVisit = await db.updateSupplierVisit(
+      visit.id,
+      {
+        payment_amount: 250.00,
+        next_visit_date: '2026-12-14',
+      },
+      'd0000000-0000-0000-0000-000000000001',
+      'Administrador Principal'
+    );
+    expect(updatedVisit.payment_status).toBe('pagado');
+    expect(updatedVisit.next_visit_date).toBe('2026-12-14');
+
+    // Cumplir reposición parcial (2) y luego total (1)
+    const partialRep = db.fulfillSupplierReplacement(
+      linkedRep.id,
+      2,
+      'd0000000-0000-0000-0000-000000000001',
+      'Administrador Principal'
+    );
+    expect(partialRep.status).toBe('entrega_parcial');
+    expect(partialRep.delivered_qty).toBe(2);
+
+    const finalRep = db.fulfillSupplierReplacement(
+      linkedRep.id,
+      1,
+      'd0000000-0000-0000-0000-000000000001',
+      'Administrador Principal'
+    );
+    expect(finalRep.status).toBe('completada');
+    expect(finalRep.delivered_qty).toBe(3);
+
+    // Al completarse la reposición: suma stock vendible, libera cuarentena, resuelve incidencia y limpia bandera de visita
+    const finalProd = db.getSnapshot().products.find((p) => p.id === prod.id)!;
+    expect(finalProd.current_stock).toBe(initialStock + 3);
+    expect(finalProd.quarantine_stock).toBe(initialQuarantine);
+
+    const resolvedInc = db.getSnapshot().incidents.find((i) => i.id === linkedIncident.id)!;
+    expect(resolvedInc.status).toBe('resuelto');
+
+    const refreshedVisit = db.getSnapshot().visits.find((v) => v.id === visit.id)!;
+    expect(refreshedVisit.has_replacements_pending).toBe(false);
+  });
 });

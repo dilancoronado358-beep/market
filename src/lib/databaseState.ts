@@ -10,6 +10,8 @@ import {
   Supplier,
   SupplierVisit,
   SupplierVisitItem,
+  SupplierPaymentMethod,
+  SupplierPaymentStatus,
   SupplierIncident,
   SupplierReturn,
   SupplierExchange,
@@ -281,10 +283,93 @@ export const initialData: DatabaseSnapshot = cleanZeroData;
 // Clase que maneja el motor de base de datos conectado directamente a Supabase
 const STATE_STORAGE_KEY = 'erp_pos_ecuador_state_v2';
 const DELETED_PROFILES_KEY = 'erp_pos_ecuador_deleted_profiles_v1';
+const PENDING_SYNC_KEY = 'erp_pos_ecuador_pending_sync_v1';
+const VISIT_META_START = '<!--VISIT_META:';
+const VISIT_META_END = '-->';
 const isTestEnvironment = Boolean(
   (import.meta as { env?: { MODE?: string; VITEST?: unknown } })?.env?.VITEST ||
   (import.meta as { env?: { MODE?: string } })?.env?.MODE === 'test'
 );
+
+export function computeVisitPaymentStatus(
+  invoiceAmount?: number,
+  paymentAmount?: number,
+  explicitStatus?: SupplierPaymentStatus
+): SupplierPaymentStatus {
+  const inv = Math.max(0, Number(invoiceAmount || 0));
+  const paid = Math.max(0, Number(paymentAmount || 0));
+  if (paid <= 0) {
+    return explicitStatus === 'pagado' ? 'pagado' : 'pendiente';
+  }
+  if (inv > 0 && paid + 0.001 < inv) {
+    return 'parcial';
+  }
+  return 'pagado';
+}
+
+interface EncodedVisitMeta {
+  invoice_amount?: number;
+  payment_amount?: number;
+  payment_method?: SupplierPaymentMethod;
+  payment_status?: SupplierPaymentStatus;
+  payment_reference?: string;
+  paid_at?: string;
+  next_visit_date?: string;
+  next_visit_notes?: string;
+  has_incidents?: boolean;
+  has_replacements_pending?: boolean;
+}
+
+function stripVisitMetaFromNotes(raw?: string | null): { cleanNotes?: string; meta?: EncodedVisitMeta } {
+  if (!raw) return { cleanNotes: undefined, meta: undefined };
+  const startIdx = raw.indexOf(VISIT_META_START);
+  if (startIdx === -1) return { cleanNotes: raw, meta: undefined };
+  const endIdx = raw.indexOf(VISIT_META_END, startIdx);
+  if (endIdx === -1) return { cleanNotes: raw, meta: undefined };
+
+  const jsonPart = raw.slice(startIdx + VISIT_META_START.length, endIdx);
+  const before = raw.slice(0, startIdx).trim();
+  const after = raw.slice(endIdx + VISIT_META_END.length).trim();
+  const cleanNotes = [before, after].filter(Boolean).join('\n').trim() || undefined;
+
+  try {
+    const parsed = JSON.parse(jsonPart) as EncodedVisitMeta;
+    return { cleanNotes, meta: parsed };
+  } catch {
+    return { cleanNotes, meta: undefined };
+  }
+}
+
+function encodeVisitNotesWithMeta(cleanNotes: string | undefined, visit: SupplierVisit): string | null {
+  const { cleanNotes: stripped } = stripVisitMetaFromNotes(cleanNotes);
+  const meta: EncodedVisitMeta = {
+    invoice_amount: visit.invoice_amount || 0,
+    payment_amount: visit.payment_amount || 0,
+    payment_method: visit.payment_method || 'efectivo',
+    payment_status: visit.payment_status || computeVisitPaymentStatus(visit.invoice_amount, visit.payment_amount),
+    payment_reference: visit.payment_reference || undefined,
+    paid_at: visit.paid_at || undefined,
+    next_visit_date: visit.next_visit_date || undefined,
+    next_visit_notes: visit.next_visit_notes || undefined,
+    has_incidents: Boolean(visit.has_incidents),
+    has_replacements_pending: Boolean(visit.has_replacements_pending),
+  };
+  const marker = `${VISIT_META_START}${JSON.stringify(meta)}${VISIT_META_END}`;
+  return stripped ? `${stripped}\n${marker}` : marker;
+}
+
+function isColumnMissingError(err?: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === 'PGRST204' ||
+    code === '42703' ||
+    msg.includes('could not find') ||
+    msg.includes('does not exist') ||
+    msg.includes('schema cache')
+  );
+}
 
 class DatabaseEngine {
   private data: DatabaseSnapshot;
@@ -292,10 +377,12 @@ class DatabaseEngine {
   public isInitialized: boolean = false;
   private realtimeChannel: any = null;
   private deletedProfileIds: Set<string> = new Set();
+  private pendingSyncIds: Set<string> = new Set();
 
   constructor() {
     this.cleanLocalStorage();
     this.deletedProfileIds = this.loadDeletedProfileIds();
+    this.pendingSyncIds = this.loadPendingSyncIds();
     const saved = this.loadFromStorage();
     const baseData: DatabaseSnapshot = saved
       ? {
@@ -317,6 +404,10 @@ class DatabaseEngine {
         (p) => !this.deletedProfileIds.has(p.id)
       );
     }
+
+    baseData.visits = (baseData.visits || []).map((v) => this.normalizeVisitRow(v));
+    baseData.returns = (baseData.returns || []).map((r) => this.normalizeReturnRow(r));
+    baseData.exchanges = (baseData.exchanges || []).map((e) => this.normalizeExchangeRow(e));
 
     this.data = baseData;
     this.syncWithSupabase();
@@ -412,21 +503,325 @@ class DatabaseEngine {
     }
   }
 
+  private loadPendingSyncIds(): Set<string> {
+    if (isTestEnvironment) return new Set();
+    try {
+      if (typeof localStorage === 'undefined') return new Set();
+      const raw = localStorage.getItem(PENDING_SYNC_KEY);
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? new Set(parsed.filter((id) => typeof id === 'string')) : new Set();
+    } catch {
+      return new Set();
+    }
+  }
+
+  private savePendingSyncIds() {
+    if (isTestEnvironment) return;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(PENDING_SYNC_KEY, JSON.stringify(Array.from(this.pendingSyncIds)));
+      }
+    } catch {
+      // Ignorar errores de almacenamiento
+    }
+  }
+
+  private markPendingSync(id: string) {
+    if (!id) return;
+    this.pendingSyncIds.add(id);
+    this.savePendingSyncIds();
+  }
+
+  private clearPendingSync(id: string) {
+    if (!this.pendingSyncIds.has(id)) return;
+    this.pendingSyncIds.delete(id);
+    this.savePendingSyncIds();
+  }
+
+  private resolveValidProfileId(userId?: string | null): string {
+    if (userId && isValidUUID(userId) && !this.deletedProfileIds.has(userId)) {
+      const exists = this.data.profiles.some((p) => p.id === userId);
+      if (exists) return userId;
+    }
+    const admin = this.data.profiles.find(
+      (p) => p.role === 'administrador' && isValidUUID(p.id) && !this.deletedProfileIds.has(p.id)
+    );
+    if (admin) return admin.id;
+    const anyProf = this.data.profiles.find(
+      (p) => isValidUUID(p.id) && !this.deletedProfileIds.has(p.id)
+    );
+    return anyProf?.id || 'd0000000-0000-0000-0000-000000000001';
+  }
+
+  private getNextSequenceNumber(prefix: string, existingNumbers: (string | undefined)[]): string {
+    const year = new Date().getFullYear();
+    const regex = new RegExp(`^${prefix}-${year}-(\\d+)$`);
+    let maxSeq = 0;
+    for (const num of existingNumbers) {
+      if (!num) continue;
+      const match = regex.exec(num);
+      if (match) {
+        const parsed = parseInt(match[1], 10);
+        if (!Number.isNaN(parsed) && parsed > maxSeq) {
+          maxSeq = parsed;
+        }
+      }
+    }
+    const next = Math.max(maxSeq + 1, existingNumbers.length + 1);
+    return `${prefix}-${year}-${String(next).padStart(4, '0')}`;
+  }
+
+  private normalizeVisitRow(raw: any): SupplierVisit {
+    const { cleanNotes, meta } = stripVisitMetaFromNotes(raw?.notes);
+    const invoiceAmount = Number(
+      raw?.invoice_amount !== undefined && raw?.invoice_amount !== null
+        ? raw.invoice_amount
+        : (meta?.invoice_amount ?? 0)
+    );
+    const paymentAmount = Number(
+      raw?.payment_amount !== undefined && raw?.payment_amount !== null
+        ? raw.payment_amount
+        : (meta?.payment_amount ?? 0)
+    );
+    const paymentMethod = (raw?.payment_method || meta?.payment_method || (paymentAmount > 0 ? 'efectivo' : 'pendiente')) as SupplierPaymentMethod;
+    const paymentStatus = (raw?.payment_status || meta?.payment_status || computeVisitPaymentStatus(invoiceAmount, paymentAmount)) as SupplierPaymentStatus;
+
+    return {
+      id: raw.id,
+      visit_number: raw.visit_number || `VIS-${new Date().getFullYear()}-0001`,
+      supplier_id: raw.supplier_id,
+      sales_rep_name: raw.sales_rep_name || 'Representante',
+      check_in_time: raw.check_in_time || raw.created_at || new Date().toISOString(),
+      check_out_time: raw.check_out_time || undefined,
+      receiver_user_id: raw.receiver_user_id || raw.received_by_user_id || 'd0000000-0000-0000-0000-000000000001',
+      reason: raw.reason || 'Entrega de mercadería',
+      invoice_or_doc_ref: raw.invoice_or_doc_ref || raw.invoice_number || undefined,
+      invoice_amount: invoiceAmount,
+      payment_amount: paymentAmount,
+      payment_method: paymentMethod,
+      payment_status: paymentStatus,
+      payment_reference: raw.payment_reference || meta?.payment_reference || undefined,
+      paid_at: raw.paid_at || meta?.paid_at || undefined,
+      next_visit_date: raw.next_visit_date || meta?.next_visit_date || undefined,
+      next_visit_notes: raw.next_visit_notes || meta?.next_visit_notes || undefined,
+      status: raw.status || 'en_curso',
+      notes: cleanNotes,
+      has_incidents: Boolean(raw.has_incidents ?? meta?.has_incidents ?? false),
+      has_replacements_pending: Boolean(raw.has_replacements_pending ?? meta?.has_replacements_pending ?? false),
+      acta_generated_at: raw.acta_generated_at || undefined,
+      acta_pdf_url: raw.acta_pdf_url || undefined,
+      created_at: raw.created_at || new Date().toISOString(),
+      updated_at: raw.updated_at || raw.created_at || new Date().toISOString(),
+    };
+  }
+
+  private normalizeVisitItemRow(raw: any): SupplierVisitItem {
+    const prod = this.data?.products?.find((p) => p.id === raw.product_id);
+    return {
+      id: raw.id,
+      visit_id: raw.visit_id,
+      product_id: raw.product_id,
+      product_name: raw.product_name || prod?.name || 'Producto',
+      declared_qty: Number(raw.declared_qty || 0),
+      received_qty: Number(raw.received_qty ?? raw.physical_qty ?? 0),
+      accepted_qty: Number(raw.accepted_qty || 0),
+      rejected_qty: Number(raw.rejected_qty || 0),
+      unit: raw.unit || prod?.unit_of_measure || 'unidad',
+      unit_cost: Number(raw.unit_cost || 0),
+      lot_number: raw.lot_number || raw.batch_number || undefined,
+      expiration_date: raw.expiration_date || undefined,
+      status: raw.status || 'recibido_conforme',
+      difference_reason: raw.difference_reason || undefined,
+      is_new_product: Boolean(raw.is_new_product),
+      notes: raw.notes || undefined,
+      created_at: raw.created_at || new Date().toISOString(),
+    };
+  }
+
+  private normalizeIncidentRow(raw: any): SupplierIncident {
+    const prod = this.data?.products?.find((p) => p.id === raw.product_id);
+    return {
+      id: raw.id,
+      incident_number: raw.incident_number || `INC-${new Date().getFullYear()}-${String(raw.id || '').slice(0, 4).toUpperCase()}`,
+      visit_id: raw.visit_id || undefined,
+      supplier_id: raw.supplier_id,
+      product_id: raw.product_id,
+      product_name: raw.product_name || prod?.name || 'Producto',
+      affected_qty: Number(raw.affected_qty || 0),
+      lot_number: raw.lot_number || raw.batch_number || undefined,
+      reported_by: raw.reported_by || raw.reported_by_user_id || 'd0000000-0000-0000-0000-000000000001',
+      reported_at: raw.reported_at || raw.created_at || new Date().toISOString(),
+      damage_reason: raw.damage_reason || raw.description || raw.reason || 'Producto en mal estado',
+      photo_urls: Array.isArray(raw.photo_urls) ? raw.photo_urls : Array.isArray(raw.photos) ? raw.photos : [],
+      estimated_value: Number(raw.estimated_value ?? raw.estimated_loss ?? 0),
+      physical_location: raw.physical_location || 'Área de Devoluciones / Cuarentena',
+      status: raw.status || 'reportado',
+      resolution_notes: raw.resolution_notes || undefined,
+      resolved_at: raw.resolved_at || undefined,
+      created_at: raw.created_at || new Date().toISOString(),
+    };
+  }
+
+  private normalizeReturnRow(raw: any): SupplierReturn {
+    const prod = raw?.product_id ? this.data?.products?.find((p) => p.id === raw.product_id) : undefined;
+    const items = Array.isArray(raw?.items)
+      ? raw.items
+      : raw?.product_id
+      ? [
+          {
+            id: `${raw.id}-item`,
+            return_id: raw.id,
+            product_id: raw.product_id,
+            product_name: raw.product_name || prod?.name || 'Producto',
+            quantity: Number(raw.quantity || 1),
+            reason: raw.reason || 'Devolución a proveedor',
+            unit_cost: prod?.cost_price || 0,
+            created_at: raw.created_at || new Date().toISOString(),
+          },
+        ]
+      : [];
+
+    return {
+      id: raw.id,
+      return_number: raw.return_number || 'DEV-0000',
+      visit_id: raw.visit_id || undefined,
+      supplier_id: raw.supplier_id,
+      created_by: raw.created_by || raw.responsible_user_id || 'd0000000-0000-0000-0000-000000000001',
+      status: raw.status || 'retirado_confirmado',
+      authorized_by: raw.authorized_by || undefined,
+      physical_departure_at: raw.physical_departure_at || undefined,
+      carrier_or_rep_name: raw.carrier_or_rep_name || undefined,
+      document_ref: raw.document_ref || undefined,
+      notes: raw.notes || undefined,
+      created_at: raw.created_at || new Date().toISOString(),
+      items,
+    };
+  }
+
+  private normalizeExchangeRow(raw: any): SupplierExchange {
+    const items = Array.isArray(raw?.items)
+      ? raw.items
+      : raw?.delivered_product_id && raw?.received_product_id
+      ? [
+          {
+            id: `${raw.id}-item`,
+            exchange_id: raw.id,
+            original_product_id: raw.delivered_product_id,
+            original_product_name: raw.delivered_product_name || 'Producto original',
+            original_qty: Number(raw.delivered_qty || 1),
+            original_cost: Number(raw.delivered_unit_cost || 0),
+            replacement_product_id: raw.received_product_id,
+            replacement_product_name: raw.received_product_name || 'Producto reemplazo',
+            replacement_qty: Number(raw.received_qty || 1),
+            replacement_cost: Number(raw.received_unit_cost || 0),
+            reason: raw.reason || 'Cambio mano a mano',
+            created_at: raw.created_at || new Date().toISOString(),
+          },
+        ]
+      : [];
+
+    return {
+      id: raw.id,
+      exchange_number: raw.exchange_number || 'CAM-0000',
+      visit_id: raw.visit_id || undefined,
+      supplier_id: raw.supplier_id,
+      processed_by: raw.processed_by || raw.responsible_user_id || 'd0000000-0000-0000-0000-000000000001',
+      status: raw.status || 'completado',
+      price_difference: Number(raw.price_difference ?? raw.cost_difference ?? 0),
+      treatment_of_difference: raw.treatment_of_difference || 'Sin diferencia económica',
+      doc_ref: raw.doc_ref || undefined,
+      notes: raw.notes || undefined,
+      created_at: raw.created_at || new Date().toISOString(),
+      items,
+    };
+  }
+
+  private normalizeReplacementRow(raw: any): SupplierReplacement {
+    const prod = this.data?.products?.find((p) => p.id === raw.product_id);
+    let originVisitId = raw.origin_visit_id || undefined;
+    let cleanNotes: string | undefined = raw.notes || undefined;
+    if (!originVisitId && typeof cleanNotes === 'string') {
+      const match = cleanNotes.match(/\[VISIT:([0-9a-f-]{36})\]/i);
+      if (match) {
+        originVisitId = match[1];
+        cleanNotes = cleanNotes.replace(match[0], '').trim() || undefined;
+      }
+    }
+    return {
+      id: raw.id,
+      replacement_number: raw.replacement_number || 'REP-0000',
+      origin_visit_id: originVisitId,
+      origin_incident_id: raw.origin_incident_id || undefined,
+      supplier_id: raw.supplier_id,
+      product_id: raw.product_id,
+      product_name: raw.product_name || prod?.name || 'Producto',
+      affected_qty: Number(raw.affected_qty || 0),
+      agreed_qty: Number(raw.agreed_qty || 0),
+      delivered_qty: Number(raw.delivered_qty || 0),
+      commitment_date: raw.commitment_date || new Date().toISOString().split('T')[0],
+      expected_delivery_date: raw.expected_delivery_date || new Date().toISOString().split('T')[0],
+      status: raw.status || 'pendiente_entrega',
+      responsible_user_id: raw.responsible_user_id || 'd0000000-0000-0000-0000-000000000001',
+      fulfilled_at: raw.fulfilled_at || undefined,
+      notes: cleanNotes,
+      created_at: raw.created_at || new Date().toISOString(),
+    };
+  }
+
+  private mergeWithLocalPending<T extends { id: string; updated_at?: string; created_at?: string }>(
+    remoteList: T[],
+    localList: T[],
+    mergeFields?: (remoteItem: T, localItem: T) => T
+  ): T[] {
+    const localById = new Map(localList.map((item) => [item.id, item]));
+    const remoteIds = new Set(remoteList.map((item) => item.id));
+
+    const mergedRemote = remoteList.map((remoteItem) => {
+      const localItem = localById.get(remoteItem.id);
+      if (!localItem) return remoteItem;
+      if (this.pendingSyncIds.has(remoteItem.id)) {
+        return localItem;
+      }
+      return mergeFields ? mergeFields(remoteItem, localItem) : remoteItem;
+    });
+
+    const localPendingOnly = localList.filter(
+      (item) => !remoteIds.has(item.id) && this.pendingSyncIds.has(item.id)
+    );
+
+    return [...localPendingOnly, ...mergedRemote];
+  }
+
+  private async execSupabaseResult(
+    label: string,
+    op: PromiseLike<{ error?: { code?: string; message?: string } | null }>,
+    timeoutMs = 4500
+  ): Promise<{ ok: boolean; error?: { code?: string; message?: string } }> {
+    try {
+      const result = await Promise.race([
+        Promise.resolve(op),
+        new Promise<{ error: { code: string; message: string } }>((resolve) =>
+          setTimeout(() => resolve({ error: { code: 'TIMEOUT', message: 'Tiempo de espera agotado en Supabase' } }), timeoutMs)
+        ),
+      ]);
+      if (result?.error) {
+        console.warn(`${label}:`, result.error.message || result.error);
+        return { ok: false, error: result.error };
+      }
+      return { ok: true };
+    } catch (err: any) {
+      console.warn(`${label}:`, err);
+      return { ok: false, error: { code: 'NETWORK', message: err?.message || String(err) } };
+    }
+  }
+
   private async execSupabase(
     label: string,
-    op: PromiseLike<{ error?: { message?: string } | null }>
+    op: PromiseLike<{ error?: { code?: string; message?: string } | null }>
   ): Promise<boolean> {
-    try {
-      const res = await op;
-      if (res?.error) {
-        console.warn(`${label}:`, res.error.message || res.error);
-        return false;
-      }
-      return true;
-    } catch (err) {
-      console.warn(`${label}:`, err);
-      return false;
-    }
+    const res = await this.execSupabaseResult(label, op);
+    return res.ok;
   }
 
   // Escuchar cambios en vivo desde Supabase para sincronizar entre todos los dispositivos conectados
@@ -514,12 +909,68 @@ class DatabaseEngine {
       if (Array.isArray(cats) && cats.length > 0) this.data.categories = cats;
       if (Array.isArray(prods)) this.data.products = prods;
       if (Array.isArray(supps)) this.data.suppliers = supps;
-      if (Array.isArray(visits)) this.data.visits = visits;
-      if (Array.isArray(visitItems)) this.data.visitItems = visitItems;
-      if (Array.isArray(incidents)) this.data.incidents = incidents;
-      if (Array.isArray(returns)) this.data.returns = returns;
-      if (Array.isArray(exchanges)) this.data.exchanges = exchanges;
-      if (Array.isArray(replacements)) this.data.replacements = replacements;
+      if (Array.isArray(visits)) {
+        const normalizedVisits = visits.map((v) => this.normalizeVisitRow(v));
+        this.data.visits = this.mergeWithLocalPending(
+          normalizedVisits,
+          this.data.visits,
+          (remoteV, localV) => ({
+            ...remoteV,
+            invoice_amount: remoteV.invoice_amount || localV.invoice_amount || 0,
+            payment_amount: remoteV.payment_amount || localV.payment_amount || 0,
+            payment_method: remoteV.payment_method || localV.payment_method,
+            payment_status: remoteV.payment_amount ? remoteV.payment_status : (localV.payment_status || remoteV.payment_status),
+            payment_reference: remoteV.payment_reference || localV.payment_reference,
+            next_visit_date: remoteV.next_visit_date || localV.next_visit_date,
+            next_visit_notes: remoteV.next_visit_notes || localV.next_visit_notes,
+            has_incidents: Boolean(remoteV.has_incidents || localV.has_incidents),
+            has_replacements_pending: Boolean(remoteV.has_replacements_pending || localV.has_replacements_pending),
+          })
+        );
+      }
+      if (Array.isArray(visitItems)) {
+        this.data.visitItems = this.mergeWithLocalPending(
+          visitItems.map((it) => this.normalizeVisitItemRow(it)),
+          this.data.visitItems
+        );
+      }
+      if (Array.isArray(incidents)) {
+        this.data.incidents = this.mergeWithLocalPending(
+          incidents.map((inc) => this.normalizeIncidentRow(inc)),
+          this.data.incidents
+        );
+      }
+      if (Array.isArray(returns)) {
+        this.data.returns = this.mergeWithLocalPending(
+          returns.map((r) => this.normalizeReturnRow(r)),
+          this.data.returns,
+          (remoteR, localR) => ({
+            ...remoteR,
+            items: remoteR.items.length > 0 ? remoteR.items : localR.items,
+          })
+        );
+      }
+      if (Array.isArray(exchanges)) {
+        this.data.exchanges = this.mergeWithLocalPending(
+          exchanges.map((e) => this.normalizeExchangeRow(e)),
+          this.data.exchanges,
+          (remoteE, localE) => ({
+            ...remoteE,
+            items: remoteE.items.length > 0 ? remoteE.items : localE.items,
+          })
+        );
+      }
+      if (Array.isArray(replacements)) {
+        this.data.replacements = this.mergeWithLocalPending(
+          replacements.map((rep) => this.normalizeReplacementRow(rep)),
+          this.data.replacements,
+          (remoteRep, localRep) => ({
+            ...remoteRep,
+            origin_visit_id: remoteRep.origin_visit_id || localRep.origin_visit_id,
+            origin_incident_id: remoteRep.origin_incident_id || localRep.origin_incident_id,
+          })
+        );
+      }
       if (Array.isArray(movs)) this.data.movements = movs;
       if (Array.isArray(custs)) this.data.customers = custs;
       if (Array.isArray(sessions)) this.data.cashSessions = sessions;
@@ -1239,7 +1690,7 @@ class DatabaseEngine {
       this.triggerLowStockNotification(product);
     }
 
-    this.notify();
+    this.persist();
     return movement;
   }
 
@@ -1261,6 +1712,240 @@ class DatabaseEngine {
     }
   }
 
+  private async syncVisitToSupabase(visit: SupplierVisit, userName: string, mode: 'insert' | 'update'): Promise<boolean> {
+    if (!isSupabaseConfigured || !supabase) return false;
+    const sb = supabase;
+    const receiverId = this.resolveValidProfileId(visit.receiver_user_id);
+    const encodedNotes = encodeVisitNotesWithMeta(visit.notes, visit);
+
+    const modernPayload: Record<string, any> = {
+      visit_number: visit.visit_number,
+      supplier_id: visit.supplier_id,
+      sales_rep_name: visit.sales_rep_name,
+      check_in_time: visit.check_in_time,
+      check_out_time: visit.check_out_time || null,
+      receiver_user_id: receiverId,
+      reason: visit.reason,
+      invoice_or_doc_ref: visit.invoice_or_doc_ref || null,
+      invoice_amount: Number(visit.invoice_amount || 0),
+      payment_amount: Number(visit.payment_amount || 0),
+      payment_method: visit.payment_method || 'pendiente',
+      payment_status: visit.payment_status || computeVisitPaymentStatus(visit.invoice_amount, visit.payment_amount),
+      payment_reference: visit.payment_reference || null,
+      paid_at: visit.paid_at || null,
+      next_visit_date: visit.next_visit_date || null,
+      next_visit_notes: visit.next_visit_notes || null,
+      status: visit.status,
+      notes: visit.notes || null,
+      has_incidents: Boolean(visit.has_incidents),
+      has_replacements_pending: Boolean(visit.has_replacements_pending),
+      acta_generated_at: visit.acta_generated_at || null,
+      updated_at: visit.updated_at,
+    };
+
+    const legacyInitialPayload: Record<string, any> = {
+      visit_number: visit.visit_number,
+      supplier_id: visit.supplier_id,
+      sales_rep_name: visit.sales_rep_name,
+      check_in_time: visit.check_in_time,
+      check_out_time: visit.check_out_time || null,
+      receiver_user_id: receiverId,
+      reason: visit.reason,
+      invoice_or_doc_ref: visit.invoice_or_doc_ref || null,
+      status: visit.status,
+      notes: encodedNotes,
+      has_incidents: Boolean(visit.has_incidents),
+      has_replacements_pending: Boolean(visit.has_replacements_pending),
+      acta_generated_at: visit.acta_generated_at || null,
+      updated_at: visit.updated_at,
+    };
+
+    const legacySetupPayload: Record<string, any> = {
+      visit_number: visit.visit_number,
+      supplier_id: visit.supplier_id,
+      sales_rep_name: visit.sales_rep_name,
+      check_in_time: visit.check_in_time,
+      check_out_time: visit.check_out_time || null,
+      received_by_user_id: receiverId,
+      received_by_name: userName || 'Personal',
+      reason: visit.reason,
+      invoice_number: visit.invoice_or_doc_ref || null,
+      status: visit.status,
+      notes: encodedNotes,
+      updated_at: visit.updated_at,
+    };
+
+    const payloads = [modernPayload, legacyInitialPayload, legacySetupPayload];
+
+    for (const payload of payloads) {
+      const fullPayload = mode === 'insert' ? { id: visit.id, ...payload } : payload;
+      const op =
+        mode === 'insert'
+          ? sb.from('supplier_visits').insert(fullPayload)
+          : sb.from('supplier_visits').update(fullPayload).eq('id', visit.id);
+
+      const res = await this.execSupabaseResult(`Supabase visit ${mode}`, op);
+      if (res.ok) {
+        this.clearPendingSync(visit.id);
+        return true;
+      }
+
+      if (res.error?.code === '23503') {
+        // Error de clave foránea en usuario receptor: reintentar con fallback admin o null
+        const retryPayload = { ...fullPayload };
+        if ('receiver_user_id' in retryPayload) {
+          retryPayload.receiver_user_id = 'd0000000-0000-0000-0000-000000000001';
+        }
+        if ('received_by_user_id' in retryPayload) {
+          retryPayload.received_by_user_id = null;
+        }
+        const retryOp =
+          mode === 'insert'
+            ? sb.from('supplier_visits').insert(retryPayload)
+            : sb.from('supplier_visits').update(retryPayload).eq('id', visit.id);
+        const retryRes = await this.execSupabaseResult(`Supabase visit ${mode} FK retry`, retryOp);
+        if (retryRes.ok) {
+          this.clearPendingSync(visit.id);
+          return true;
+        }
+        if (!isColumnMissingError(retryRes.error)) {
+          return false;
+        }
+      } else if (res.error?.code === '23505' && mode === 'insert') {
+        // Número de visita duplicado en nube: regenerar sufijo único y reintentar
+        const uniqueSuffix = String(Date.now()).slice(-4);
+        visit.visit_number = `VIS-${new Date().getFullYear()}-${uniqueSuffix}`;
+        const retryPayload = { ...fullPayload, visit_number: visit.visit_number };
+        const retryRes = await this.execSupabaseResult(
+          'Supabase visit insert unique retry',
+          sb.from('supplier_visits').insert(retryPayload)
+        );
+        if (retryRes.ok) {
+          this.clearPendingSync(visit.id);
+          this.persist();
+          return true;
+        }
+        return false;
+      } else if (!isColumnMissingError(res.error)) {
+        // Error de red, timeout o RLS: conservar en pendingSyncIds para no perder datos locales
+        return false;
+      }
+    }
+
+    return false;
+  }
+
+  private async syncIncidentToSupabase(incident: SupplierIncident): Promise<boolean> {
+    if (!isSupabaseConfigured || !supabase) return false;
+    const sb = supabase;
+    const reporterId = this.resolveValidProfileId(incident.reported_by);
+    const visitRef = isValidUUID(incident.visit_id) ? incident.visit_id : null;
+
+    const payloads = [
+      {
+        id: incident.id,
+        incident_number: incident.incident_number,
+        visit_id: visitRef,
+        supplier_id: incident.supplier_id,
+        product_id: incident.product_id,
+        affected_qty: incident.affected_qty,
+        lot_number: incident.lot_number || null,
+        reported_by: reporterId,
+        damage_reason: incident.damage_reason,
+        estimated_value: incident.estimated_value,
+        physical_location: incident.physical_location,
+        status: incident.status,
+      },
+      {
+        id: incident.id,
+        visit_id: visitRef,
+        supplier_id: incident.supplier_id,
+        product_id: incident.product_id,
+        product_name: incident.product_name || 'Producto',
+        affected_qty: incident.affected_qty,
+        reported_by_user_id: reporterId,
+        batch_number: incident.lot_number || null,
+        reason: incident.damage_reason.slice(0, 95),
+        description: incident.damage_reason,
+        estimated_loss: incident.estimated_value,
+        physical_location: incident.physical_location,
+        status: incident.status,
+      },
+    ];
+
+    for (const payload of payloads) {
+      const res = await this.execSupabaseResult(
+        'Supabase incident insert',
+        sb.from('supplier_incidents').insert(payload)
+      );
+      if (res.ok) {
+        this.clearPendingSync(incident.id);
+        return true;
+      }
+      if (!isColumnMissingError(res.error)) return false;
+    }
+    return false;
+  }
+
+  private async syncReplacementToSupabase(replacement: SupplierReplacement): Promise<boolean> {
+    if (!isSupabaseConfigured || !supabase) return false;
+    const sb = supabase;
+    const respId = this.resolveValidProfileId(replacement.responsible_user_id);
+    const visitRef = isValidUUID(replacement.origin_visit_id) ? replacement.origin_visit_id : null;
+    const incRef = isValidUUID(replacement.origin_incident_id) ? replacement.origin_incident_id : null;
+    const notesWithVisitTag = visitRef
+      ? `${replacement.notes ? replacement.notes + ' ' : ''}[VISIT:${visitRef}]`
+      : replacement.notes || null;
+
+    const payloads = [
+      {
+        id: replacement.id,
+        replacement_number: replacement.replacement_number,
+        origin_visit_id: visitRef,
+        origin_incident_id: incRef,
+        supplier_id: replacement.supplier_id,
+        product_id: replacement.product_id,
+        affected_qty: replacement.affected_qty,
+        agreed_qty: replacement.agreed_qty,
+        delivered_qty: replacement.delivered_qty,
+        commitment_date: replacement.commitment_date,
+        expected_delivery_date: replacement.expected_delivery_date,
+        status: replacement.status,
+        responsible_user_id: respId,
+        notes: replacement.notes || null,
+      },
+      {
+        id: replacement.id,
+        replacement_number: replacement.replacement_number,
+        origin_incident_id: incRef,
+        supplier_id: replacement.supplier_id,
+        product_id: replacement.product_id,
+        product_name: replacement.product_name || 'Producto',
+        affected_qty: replacement.affected_qty,
+        agreed_qty: replacement.agreed_qty,
+        delivered_qty: replacement.delivered_qty,
+        commitment_date: replacement.commitment_date,
+        expected_delivery_date: replacement.expected_delivery_date,
+        status: replacement.status,
+        responsible_user_id: respId,
+        notes: notesWithVisitTag,
+      },
+    ];
+
+    for (const payload of payloads) {
+      const res = await this.execSupabaseResult(
+        'Supabase replacement insert',
+        sb.from('supplier_replacements').insert(payload)
+      );
+      if (res.ok) {
+        this.clearPendingSync(replacement.id);
+        return true;
+      }
+      if (!isColumnMissingError(res.error)) return false;
+    }
+    return false;
+  }
+
   // --- VISITAS DE PROVEEDORES (EXPEDIENTE DIGITAL) EN SUPABASE ---
   public async createSupplierVisit(
     visitData: {
@@ -1268,53 +1953,248 @@ class DatabaseEngine {
       sales_rep_name: string;
       reason: string;
       invoice_or_doc_ref?: string;
+      invoice_amount?: number;
+      payment_amount?: number;
+      payment_method?: SupplierPaymentMethod;
+      payment_status?: SupplierPaymentStatus;
+      payment_reference?: string;
+      next_visit_date?: string;
+      next_visit_notes?: string;
       notes?: string;
+      register_cash_outflow?: boolean;
+      damaged_items?: Array<{
+        product_id: string;
+        affected_qty: number;
+        damage_reason: string;
+        lot_number?: string;
+        schedule_replacement?: boolean;
+        expected_delivery_date?: string;
+        replacement_notes?: string;
+      }>;
     },
     userId: string,
     userName: string
   ): Promise<SupplierVisit> {
-    const visitCount = this.data.visits.length + 1;
-    const visitNumber = `VIS-${new Date().getFullYear()}-${String(visitCount).padStart(4, '0')}`;
+    if (!visitData.supplier_id) {
+      throw new Error('Debe seleccionar una empresa proveedora.');
+    }
+    if (!visitData.sales_rep_name?.trim()) {
+      throw new Error('Debe ingresar el nombre del vendedor o transportista.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const visitNumber = this.getNextSequenceNumber(
+      'VIS',
+      this.data.visits.map((v) => v.visit_number)
+    );
+    const invoiceAmount = Math.max(0, Number(visitData.invoice_amount || 0));
+    const paymentAmount = Math.max(0, Number(visitData.payment_amount || 0));
+    const paymentMethod: SupplierPaymentMethod =
+      visitData.payment_method || (paymentAmount > 0 ? 'efectivo' : 'pendiente');
+    const paymentStatus = computeVisitPaymentStatus(
+      invoiceAmount,
+      paymentAmount,
+      visitData.payment_status
+    );
+
     const newVisit: SupplierVisit = {
       id: generateUUID(),
       visit_number: visitNumber,
       supplier_id: visitData.supplier_id,
-      sales_rep_name: visitData.sales_rep_name,
-      check_in_time: new Date().toISOString(),
+      sales_rep_name: visitData.sales_rep_name.trim(),
+      check_in_time: nowIso,
       receiver_user_id: userId,
-      reason: visitData.reason,
-      invoice_or_doc_ref: visitData.invoice_or_doc_ref,
+      reason: (visitData.reason || 'Entrega regular de mercadería').trim(),
+      invoice_or_doc_ref: visitData.invoice_or_doc_ref?.trim() || undefined,
+      invoice_amount: invoiceAmount,
+      payment_amount: paymentAmount,
+      payment_method: paymentMethod,
+      payment_status: paymentStatus,
+      payment_reference: visitData.payment_reference?.trim() || undefined,
+      paid_at: paymentAmount > 0 ? nowIso : undefined,
+      next_visit_date: visitData.next_visit_date?.trim() || undefined,
+      next_visit_notes: visitData.next_visit_notes?.trim() || undefined,
       status: 'en_curso',
-      notes: visitData.notes,
+      notes: visitData.notes?.trim() || undefined,
       has_incidents: false,
       has_replacements_pending: false,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      created_at: nowIso,
+      updated_at: nowIso,
     };
 
-    if (isSupabaseConfigured && supabase) {
-      await this.execSupabase(
-        'Supabase visit insert error',
-        supabase.from('supplier_visits').insert({
-          id: newVisit.id,
-          visit_number: newVisit.visit_number,
-          supplier_id: newVisit.supplier_id,
-          sales_rep_name: newVisit.sales_rep_name,
-          receiver_user_id: userId && userId.length > 20 ? userId : 'd0000000-0000-0000-0000-000000000001',
-          reason: newVisit.reason,
-          invoice_or_doc_ref: newVisit.invoice_or_doc_ref || null,
-          status: newVisit.status,
-          notes: newVisit.notes || null,
-          has_incidents: false,
-          has_replacements_pending: false,
-        })
-      );
+    // Guardado optimista inmediato en estado local y localStorage para evitar pérdida de datos
+    this.data.visits = [newVisit, ...this.data.visits];
+    this.markPendingSync(newVisit.id);
+    this.persist();
+
+    // Sincronizar en Supabase (con fallback automático entre esquemas SQL)
+    await this.syncVisitToSupabase(newVisit, userName, 'insert');
+
+    // Registrar egreso opcional en turno de caja abierto si se pagó en efectivo
+    if (visitData.register_cash_outflow && paymentAmount > 0 && paymentMethod === 'efectivo') {
+      const openSession = this.data.cashSessions.find((s) => s.status === 'abierta');
+      const supplier = this.data.suppliers.find((s) => s.id === newVisit.supplier_id);
+      if (openSession && openSession.expected_cash >= paymentAmount) {
+        try {
+          this.registerCashMovement(
+            openSession.id,
+            'egreso',
+            paymentAmount,
+            `Pago factura proveedor ${supplier?.trade_name || supplier?.business_name || ''} (${newVisit.invoice_or_doc_ref || newVisit.visit_number})`,
+            userId,
+            userName
+          );
+        } catch (err) {
+          console.warn('Aviso al registrar egreso de caja por pago a proveedor:', err);
+        }
+      }
     }
 
-    this.data.visits = [newVisit, ...this.data.visits];
-    this.addAuditLog(userId, userName, 'REGISTRO_LLEGADA_VISITA', 'Visitas Proveedores', visitNumber, `Llegada de proveedor: ${newVisit.sales_rep_name}`, null, newVisit);
+    // Procesar productos en mal estado / reposición registrados desde la llegada
+    if (Array.isArray(visitData.damaged_items) && visitData.damaged_items.length > 0) {
+      for (const dmg of visitData.damaged_items) {
+        if (!dmg.product_id || !(dmg.affected_qty > 0)) continue;
+        const prod = this.data.products.find((p) => p.id === dmg.product_id);
+        const estimatedValue = Number((dmg.affected_qty * (prod?.cost_price || 0)).toFixed(2));
+        this.reportSupplierIncident(
+          {
+            visit_id: newVisit.id,
+            supplier_id: newVisit.supplier_id,
+            product_id: dmg.product_id,
+            affected_qty: dmg.affected_qty,
+            lot_number: dmg.lot_number,
+            damage_reason: dmg.damage_reason || 'Producto en mal estado',
+            estimated_value: estimatedValue,
+            schedule_replacement: dmg.schedule_replacement ?? true,
+            expected_delivery_date: dmg.expected_delivery_date || newVisit.next_visit_date,
+            replacement_notes: dmg.replacement_notes,
+          },
+          userId,
+          userName
+        );
+      }
+    }
+
+    const paymentSummary =
+      paymentAmount > 0
+        ? ` • Pago factura: $${paymentAmount.toFixed(2)} (${paymentMethod})`
+        : '';
+    const nextVisitSummary = newVisit.next_visit_date
+      ? ` • Próxima visita: ${newVisit.next_visit_date}`
+      : '';
+
+    this.addAuditLog(
+      userId,
+      userName,
+      'REGISTRO_LLEGADA_VISITA',
+      'Visitas Proveedores',
+      newVisit.visit_number,
+      `Llegada de proveedor: ${newVisit.sales_rep_name}${paymentSummary}${nextVisitSummary}`,
+      null,
+      newVisit
+    );
     this.persist();
-    return newVisit;
+    return this.data.visits.find((v) => v.id === newVisit.id) || newVisit;
+  }
+
+  public async updateSupplierVisit(
+    visitId: string,
+    updates: {
+      sales_rep_name?: string;
+      reason?: string;
+      invoice_or_doc_ref?: string;
+      invoice_amount?: number;
+      payment_amount?: number;
+      payment_method?: SupplierPaymentMethod;
+      payment_status?: SupplierPaymentStatus;
+      payment_reference?: string;
+      next_visit_date?: string;
+      next_visit_notes?: string;
+      notes?: string;
+      register_cash_outflow?: boolean;
+    },
+    userId: string,
+    userName: string
+  ): Promise<SupplierVisit> {
+    const idx = this.data.visits.findIndex((v) => v.id === visitId);
+    if (idx === -1) throw new Error('Visita de proveedor no encontrada');
+
+    const prev = { ...this.data.visits[idx] };
+    const prevPaid = Number(prev.payment_amount || 0);
+    const invoiceAmount =
+      updates.invoice_amount !== undefined
+        ? Math.max(0, Number(updates.invoice_amount || 0))
+        : Number(prev.invoice_amount || 0);
+    const paymentAmount =
+      updates.payment_amount !== undefined
+        ? Math.max(0, Number(updates.payment_amount || 0))
+        : prevPaid;
+    const paymentMethod =
+      updates.payment_method !== undefined
+        ? updates.payment_method
+        : prev.payment_method || (paymentAmount > 0 ? 'efectivo' : 'pendiente');
+    const paymentStatus = computeVisitPaymentStatus(
+      invoiceAmount,
+      paymentAmount,
+      updates.payment_status
+    );
+    const nowIso = new Date().toISOString();
+
+    const updated: SupplierVisit = {
+      ...prev,
+      sales_rep_name: updates.sales_rep_name !== undefined ? updates.sales_rep_name.trim() || prev.sales_rep_name : prev.sales_rep_name,
+      reason: updates.reason !== undefined ? updates.reason.trim() || prev.reason : prev.reason,
+      invoice_or_doc_ref: updates.invoice_or_doc_ref !== undefined ? (updates.invoice_or_doc_ref.trim() || undefined) : prev.invoice_or_doc_ref,
+      invoice_amount: invoiceAmount,
+      payment_amount: paymentAmount,
+      payment_method: paymentMethod,
+      payment_status: paymentStatus,
+      payment_reference: updates.payment_reference !== undefined ? (updates.payment_reference.trim() || undefined) : prev.payment_reference,
+      paid_at: paymentAmount > 0 ? (prev.paid_at || nowIso) : undefined,
+      next_visit_date: updates.next_visit_date !== undefined ? (updates.next_visit_date.trim() || undefined) : prev.next_visit_date,
+      next_visit_notes: updates.next_visit_notes !== undefined ? (updates.next_visit_notes.trim() || undefined) : prev.next_visit_notes,
+      notes: updates.notes !== undefined ? (updates.notes.trim() || undefined) : prev.notes,
+      updated_at: nowIso,
+    };
+
+    this.data.visits = this.data.visits.map((v) => (v.id === visitId ? updated : v));
+    this.markPendingSync(updated.id);
+    this.persist();
+
+    await this.syncVisitToSupabase(updated, userName, 'update');
+
+    const addedCashPayment = paymentAmount - prevPaid;
+    if (updates.register_cash_outflow && addedCashPayment > 0 && paymentMethod === 'efectivo') {
+      const openSession = this.data.cashSessions.find((s) => s.status === 'abierta');
+      const supplier = this.data.suppliers.find((s) => s.id === updated.supplier_id);
+      if (openSession && openSession.expected_cash >= addedCashPayment) {
+        try {
+          this.registerCashMovement(
+            openSession.id,
+            'egreso',
+            addedCashPayment,
+            `Pago factura proveedor ${supplier?.trade_name || supplier?.business_name || ''} (${updated.invoice_or_doc_ref || updated.visit_number})`,
+            userId,
+            userName
+          );
+        } catch (err) {
+          console.warn('Aviso al registrar egreso de caja por pago a proveedor:', err);
+        }
+      }
+    }
+
+    this.addAuditLog(
+      userId,
+      userName,
+      'ACTUALIZACION_VISITA_PROVEEDOR',
+      'Visitas Proveedores',
+      updated.visit_number,
+      `Actualización expediente: Pago $${paymentAmount.toFixed(2)} (${paymentStatus})${updated.next_visit_date ? ` • Próx. visita ${updated.next_visit_date}` : ''}`,
+      prev,
+      updated
+    );
+    this.persist();
+    return updated;
   }
 
   public async addVisitReceiptItem(
@@ -1361,10 +2241,14 @@ class DatabaseEngine {
       created_at: new Date().toISOString(),
     };
 
+    this.data.visitItems = [newItem, ...this.data.visitItems];
+    this.markPendingSync(newItem.id);
+    this.persist();
+
     if (isSupabaseConfigured && supabase) {
-      await this.execSupabase(
-        'Supabase visit item insert error',
-        supabase.from('supplier_visit_items').insert({
+      const sb = supabase;
+      const payloads = [
+        {
           id: newItem.id,
           visit_id: newItem.visit_id,
           product_id: newItem.product_id,
@@ -1380,11 +2264,36 @@ class DatabaseEngine {
           difference_reason: newItem.difference_reason || null,
           is_new_product: Boolean(newItem.is_new_product),
           notes: newItem.notes || null,
-        })
-      );
+        },
+        {
+          id: newItem.id,
+          visit_id: newItem.visit_id,
+          product_id: newItem.product_id,
+          product_name: newItem.product_name || product.name,
+          declared_qty: newItem.declared_qty,
+          physical_qty: newItem.received_qty,
+          accepted_qty: newItem.accepted_qty,
+          rejected_qty: newItem.rejected_qty,
+          unit_cost: newItem.unit_cost,
+          batch_number: newItem.lot_number || null,
+          expiration_date: newItem.expiration_date || null,
+          status: newItem.status,
+          difference_reason: newItem.difference_reason || null,
+          notes: newItem.notes || null,
+        },
+      ];
+      for (const payload of payloads) {
+        const res = await this.execSupabaseResult(
+          'Supabase visit item insert',
+          sb.from('supplier_visit_items').insert(payload)
+        );
+        if (res.ok) {
+          this.clearPendingSync(newItem.id);
+          break;
+        }
+        if (!isColumnMissingError(res.error)) break;
+      }
     }
-
-    this.data.visitItems = [newItem, ...this.data.visitItems];
 
     if (itemData.acceptedQty > 0) {
       await this.executeKardexMovement({
@@ -1408,7 +2317,14 @@ class DatabaseEngine {
       this.data.products = [...this.data.products];
       visit.has_incidents = true;
 
-      await this.reportSupplierIncident({
+      if (isSupabaseConfigured && supabase) {
+        void this.execSupabase(
+          'Supabase quarantine stock update',
+          supabase.from('products').update({ quarantine_stock: product.quarantine_stock }).eq('id', product.id)
+        );
+      }
+
+      this.reportSupplierIncident({
         visit_id: visit.id,
         supplier_id: visit.supplier_id,
         product_id: product.id,
@@ -1416,22 +2332,17 @@ class DatabaseEngine {
         damage_reason: itemData.differenceReason || 'Producto recibido con daño físico de fábrica',
         estimated_value: Number((itemData.rejectedQty * itemData.unitCost).toFixed(2)),
         lot_number: itemData.lotNumber,
+        skip_quarantine_increment: true,
       }, userId, userName);
     }
 
     visit.status = visit.has_incidents ? 'con_incidencias' : 'en_recepcion';
     visit.updated_at = new Date().toISOString();
-
-    if (isSupabaseConfigured && supabase) {
-      await supabase.from('supplier_visits').update({
-        status: visit.status,
-        has_incidents: visit.has_incidents,
-        updated_at: visit.updated_at
-      }).eq('id', visit.id);
-    }
+    this.markPendingSync(visit.id);
+    await this.syncVisitToSupabase(visit, userName, 'update');
 
     this.addAuditLog(userId, userName, 'RECEPCION_LINEA_MERCADERIA', 'Visitas Proveedores', visit.visit_number, `Línea recibida: ${product.name}`, null, newItem);
-    this.notify();
+    this.persist();
     return newItem;
   }
 
@@ -1500,13 +2411,19 @@ class DatabaseEngine {
       lot_number?: string;
       damage_reason: string;
       estimated_value: number;
+      schedule_replacement?: boolean;
+      expected_delivery_date?: string;
+      replacement_notes?: string;
+      skip_quarantine_increment?: boolean;
     },
     userId: string,
     userName: string
   ): SupplierIncident {
     const product = this.data.products.find((p) => p.id === params.product_id);
-    const incidentCount = this.data.incidents.length + 1;
-    const incidentNumber = `INC-${new Date().getFullYear()}-${String(incidentCount).padStart(4, '0')}`;
+    const incidentNumber = this.getNextSequenceNumber(
+      'INC',
+      this.data.incidents.map((i) => i.incident_number)
+    );
 
     const incident: SupplierIncident = {
       id: generateUUID(),
@@ -1523,35 +2440,68 @@ class DatabaseEngine {
       photo_urls: [],
       estimated_value: params.estimated_value,
       physical_location: 'Área de Devoluciones / Cuarentena',
-      status: 'reportado',
+      status: params.schedule_replacement ? 'pendiente_reposicion' : 'reportado',
       created_at: new Date().toISOString(),
     };
 
-    this.data.incidents.unshift(incident);
+    this.data.incidents = [incident, ...this.data.incidents];
+    this.markPendingSync(incident.id);
 
-    if (isSupabaseConfigured && supabase) {
-      supabase.from('supplier_incidents').insert({
-        id: incident.id,
-        incident_number: incident.incident_number,
-        visit_id: incident.visit_id && incident.visit_id.length > 20 ? incident.visit_id : null,
-        supplier_id: incident.supplier_id,
-        product_id: incident.product_id,
-        product_name: incident.product_name,
-        affected_qty: incident.affected_qty,
-        lot_number: incident.lot_number || null,
-        damage_reason: incident.damage_reason,
-        reported_by: userId && userId.length > 20 ? userId : 'd0000000-0000-0000-0000-000000000001',
-        estimated_value: incident.estimated_value,
-        status: incident.status
-      }).then(({ error }) => {
-        if (error) console.warn('Supabase incident insert error:', error);
-      });
+    // Actualizar stock en cuarentena cuando se reporta directamente como producto en mal estado
+    if (product && !params.skip_quarantine_increment && params.affected_qty > 0) {
+      product.quarantine_stock = (product.quarantine_stock || 0) + params.affected_qty;
+      this.data.products = [...this.data.products];
+      if (isSupabaseConfigured && supabase) {
+        void this.execSupabase(
+          'Supabase quarantine stock update',
+          supabase.from('products').update({ quarantine_stock: product.quarantine_stock }).eq('id', product.id)
+        );
+      }
+    }
+
+    // Marcar la visita con incidencias
+    if (params.visit_id) {
+      const visit = this.data.visits.find((v) => v.id === params.visit_id);
+      if (visit) {
+        visit.has_incidents = true;
+        if (visit.status === 'en_curso' || visit.status === 'en_recepcion') {
+          visit.status = 'con_incidencias';
+        }
+        visit.updated_at = new Date().toISOString();
+        this.markPendingSync(visit.id);
+        void this.syncVisitToSupabase(visit, userName, 'update');
+      }
+    }
+
+    void this.syncIncidentToSupabase(incident);
+
+    // Si el usuario solicitó agendar reposición automática para este producto en mal estado
+    if (params.schedule_replacement) {
+      const defaultDate = (() => {
+        const d = new Date();
+        d.setDate(d.getDate() + 7);
+        return d.toISOString().split('T')[0];
+      })();
+      this.createSupplierReplacement(
+        {
+          originVisitId: params.visit_id,
+          originIncidentId: incident.id,
+          supplierId: params.supplier_id,
+          productId: params.product_id,
+          affectedQty: params.affected_qty,
+          agreedQty: params.affected_qty,
+          expectedDeliveryDate: params.expected_delivery_date || defaultDate,
+          notes: params.replacement_notes || `Reposición por mal estado: ${params.damage_reason}`,
+        },
+        userId,
+        userName
+      );
     }
 
     this.data.notifications.unshift({
       id: generateUUID(),
       title: `Incidencia Registrada: ${incidentNumber}`,
-      message: `Se reportaron ${params.affected_qty} unidades dañadas de "${product?.name}". Requiere seguimiento con proveedor.`,
+      message: `Se reportaron ${params.affected_qty} unidades en mal estado de "${product?.name || 'Producto'}".${params.schedule_replacement ? ' Reposición agendada.' : ' Requiere seguimiento con proveedor.'}`,
       type: 'danger',
       link_url: '/visitas',
       is_read: false,
@@ -1559,7 +2509,7 @@ class DatabaseEngine {
     });
 
     this.addAuditLog(userId, userName, 'REPORTE_INCIDENCIA_DAÑO', 'Visitas Proveedores', incidentNumber, params.damage_reason, null, incident);
-    this.notify();
+    this.persist();
     return incident;
   }
 
@@ -1576,11 +2526,14 @@ class DatabaseEngine {
     userId: string,
     userName: string
   ): SupplierReturn {
-    const returnCount = this.data.returns.length + 1;
-    const returnNumber = `DEV-${new Date().getFullYear()}-${String(returnCount).padStart(4, '0')}`;
+    const returnNumber = this.getNextSequenceNumber(
+      'DEV',
+      this.data.returns.map((r) => r.return_number)
+    );
+    const returnId = generateUUID();
 
     const returnRecord: SupplierReturn = {
-      id: generateUUID(),
+      id: returnId,
       return_number: returnNumber,
       visit_id: params.visitId,
       supplier_id: params.supplierId,
@@ -1596,7 +2549,7 @@ class DatabaseEngine {
         const prod = this.data.products.find((p) => p.id === i.productId);
         return {
           id: generateUUID(),
-          return_id: '',
+          return_id: returnId,
           product_id: i.productId,
           product_name: prod?.name,
           incident_id: i.incidentId,
@@ -1608,23 +2561,51 @@ class DatabaseEngine {
       }),
     };
 
-    this.data.returns.unshift(returnRecord);
+    this.data.returns = [returnRecord, ...this.data.returns];
+    this.markPendingSync(returnRecord.id);
 
     if (isSupabaseConfigured && supabase) {
-      supabase.from('supplier_returns').insert({
-        id: returnRecord.id,
-        return_number: returnRecord.return_number,
-        visit_id: returnRecord.visit_id && returnRecord.visit_id.length > 20 ? returnRecord.visit_id : null,
-        supplier_id: returnRecord.supplier_id,
-        created_by: userId && userId.length > 20 ? userId : 'd0000000-0000-0000-0000-000000000001',
-        status: returnRecord.status,
-        authorized_by: userId && userId.length > 20 ? userId : 'd0000000-0000-0000-0000-000000000001',
-        carrier_or_rep_name: returnRecord.carrier_or_rep_name || null,
-        document_ref: returnRecord.document_ref || null,
-        notes: returnRecord.notes || null
-      }).then(({ error }) => {
-        if (error) console.warn('Supabase return insert error:', error);
-      });
+      const sb = supabase;
+      const actorId = this.resolveValidProfileId(userId);
+      const firstItem = returnRecord.items[0];
+      void (async () => {
+        const res = await this.execSupabaseResult(
+          'Supabase return insert',
+          sb.from('supplier_returns').insert({
+            id: returnRecord.id,
+            return_number: returnRecord.return_number,
+            visit_id: isValidUUID(returnRecord.visit_id) ? returnRecord.visit_id : null,
+            supplier_id: returnRecord.supplier_id,
+            created_by: actorId,
+            status: returnRecord.status,
+            authorized_by: actorId,
+            carrier_or_rep_name: returnRecord.carrier_or_rep_name || null,
+            document_ref: returnRecord.document_ref || null,
+            notes: returnRecord.notes || null,
+          })
+        );
+        if (res.ok) {
+          this.clearPendingSync(returnRecord.id);
+        } else if (isColumnMissingError(res.error) && firstItem) {
+          const fallbackRes = await this.execSupabaseResult(
+            'Supabase return insert fallback',
+            sb.from('supplier_returns').insert({
+              id: returnRecord.id,
+              return_number: returnRecord.return_number,
+              visit_id: isValidUUID(returnRecord.visit_id) ? returnRecord.visit_id : null,
+              supplier_id: returnRecord.supplier_id,
+              product_id: firstItem.product_id,
+              product_name: firstItem.product_name || 'Producto',
+              quantity: firstItem.quantity,
+              reason: firstItem.reason.slice(0, 95),
+              responsible_user_id: actorId,
+              status: returnRecord.status,
+              notes: returnRecord.notes || null,
+            })
+          );
+          if (fallbackRes.ok) this.clearPendingSync(returnRecord.id);
+        }
+      })();
     }
 
     if (params.confirmPhysicalExit) {
@@ -1633,6 +2614,12 @@ class DatabaseEngine {
         if (prod) {
           if (prod.quarantine_stock >= item.quantity) {
             prod.quarantine_stock -= item.quantity;
+            if (isSupabaseConfigured && supabase) {
+              void this.execSupabase(
+                'Supabase quarantine decrement',
+                supabase.from('products').update({ quarantine_stock: prod.quarantine_stock }).eq('id', prod.id)
+              );
+            }
           } else {
             this.executeKardexMovement({
               productId: prod.id,
@@ -1654,7 +2641,7 @@ class DatabaseEngine {
     }
 
     this.addAuditLog(userId, userName, 'RETIRO_MERCADERIA_PROVEEDOR', 'Visitas Proveedores', returnNumber, `Devolución ${returnNumber}: salida física ${params.confirmPhysicalExit ? 'confirmada' : 'preparada'}`, null, returnRecord);
-    this.notify();
+    this.persist();
     return returnRecord;
   }
 
@@ -1680,11 +2667,14 @@ class DatabaseEngine {
     const replTotal = params.replacementQty * replProd.cost_price;
     const priceDiff = Number((replTotal - origTotal).toFixed(2));
 
-    const exchangeCount = this.data.exchanges.length + 1;
-    const exchangeNumber = `CAM-${new Date().getFullYear()}-${String(exchangeCount).padStart(4, '0')}`;
+    const exchangeNumber = this.getNextSequenceNumber(
+      'CAM',
+      this.data.exchanges.map((e) => e.exchange_number)
+    );
+    const exchangeId = generateUUID();
 
     const exchange: SupplierExchange = {
-      id: generateUUID(),
+      id: exchangeId,
       exchange_number: exchangeNumber,
       visit_id: params.visitId,
       supplier_id: params.supplierId,
@@ -1697,7 +2687,7 @@ class DatabaseEngine {
       items: [
         {
           id: generateUUID(),
-          exchange_id: '',
+          exchange_id: exchangeId,
           original_product_id: origProd.id,
           original_product_name: origProd.name,
           original_qty: params.originalQty,
@@ -1712,21 +2702,54 @@ class DatabaseEngine {
       ],
     };
 
-    this.data.exchanges.unshift(exchange);
+    this.data.exchanges = [exchange, ...this.data.exchanges];
+    this.markPendingSync(exchange.id);
 
     if (isSupabaseConfigured && supabase) {
-      supabase.from('supplier_exchanges').insert({
-        id: exchange.id,
-        exchange_number: exchange.exchange_number,
-        visit_id: exchange.visit_id && exchange.visit_id.length > 20 ? exchange.visit_id : null,
-        supplier_id: exchange.supplier_id,
-        processed_by: userId && userId.length > 20 ? userId : 'd0000000-0000-0000-0000-000000000001',
-        status: exchange.status,
-        price_difference: exchange.price_difference,
-        notes: exchange.notes || null
-      }).then(({ error }) => {
-        if (error) console.warn('Supabase exchange insert error:', error);
-      });
+      const sb = supabase;
+      const actorId = this.resolveValidProfileId(userId);
+      void (async () => {
+        const res = await this.execSupabaseResult(
+          'Supabase exchange insert',
+          sb.from('supplier_exchanges').insert({
+            id: exchange.id,
+            exchange_number: exchange.exchange_number,
+            visit_id: isValidUUID(exchange.visit_id) ? exchange.visit_id : null,
+            supplier_id: exchange.supplier_id,
+            processed_by: actorId,
+            status: exchange.status,
+            price_difference: exchange.price_difference,
+            notes: exchange.notes || null,
+          })
+        );
+        if (res.ok) {
+          this.clearPendingSync(exchange.id);
+        } else if (isColumnMissingError(res.error)) {
+          const fallbackRes = await this.execSupabaseResult(
+            'Supabase exchange insert fallback',
+            sb.from('supplier_exchanges').insert({
+              id: exchange.id,
+              exchange_number: exchange.exchange_number,
+              visit_id: isValidUUID(exchange.visit_id) ? exchange.visit_id : null,
+              supplier_id: exchange.supplier_id,
+              delivered_product_id: origProd.id,
+              delivered_product_name: origProd.name,
+              delivered_qty: params.originalQty,
+              delivered_unit_cost: origProd.cost_price,
+              received_product_id: replProd.id,
+              received_product_name: replProd.name,
+              received_qty: params.replacementQty,
+              received_unit_cost: replProd.cost_price,
+              cost_difference: exchange.price_difference,
+              reason: params.reason,
+              responsible_user_id: actorId,
+              status: exchange.status,
+              notes: exchange.notes || null,
+            })
+          );
+          if (fallbackRes.ok) this.clearPendingSync(exchange.id);
+        }
+      })();
     }
 
     if (origProd.quarantine_stock >= params.originalQty) {
@@ -1762,7 +2785,7 @@ class DatabaseEngine {
     });
 
     this.addAuditLog(userId, userName, 'CAMBIO_MANO_A_MANO_PRODUCTO', 'Visitas Proveedores', exchangeNumber, `Cambio de ${params.originalQty}x ${origProd.name} por ${params.replacementQty}x ${replProd.name}`, null, exchange);
-    this.notify();
+    this.persist();
     return exchange;
   }
 
@@ -1781,8 +2804,10 @@ class DatabaseEngine {
     userName: string
   ): SupplierReplacement {
     const product = this.data.products.find((p) => p.id === params.productId);
-    const count = this.data.replacements.length + 1;
-    const replacementNumber = `REP-${new Date().getFullYear()}-${String(count).padStart(4, '0')}`;
+    const replacementNumber = this.getNextSequenceNumber(
+      'REP',
+      this.data.replacements.map((r) => r.replacement_number)
+    );
 
     const replacement: SupplierReplacement = {
       id: generateUUID(),
@@ -1791,7 +2816,7 @@ class DatabaseEngine {
       origin_incident_id: params.originIncidentId,
       supplier_id: params.supplierId,
       product_id: params.productId,
-      product_name: product?.name,
+      product_name: product?.name || 'Producto',
       affected_qty: params.affectedQty,
       agreed_qty: params.agreedQty,
       delivered_qty: 0,
@@ -1803,27 +2828,23 @@ class DatabaseEngine {
       created_at: new Date().toISOString(),
     };
 
-    this.data.replacements.unshift(replacement);
+    this.data.replacements = [replacement, ...this.data.replacements];
+    this.markPendingSync(replacement.id);
+    void this.syncReplacementToSupabase(replacement);
 
-    if (isSupabaseConfigured && supabase) {
-      supabase.from('supplier_replacements').insert({
-        id: replacement.id,
-        replacement_number: replacement.replacement_number,
-        origin_visit_id: replacement.origin_visit_id && replacement.origin_visit_id.length > 20 ? replacement.origin_visit_id : null,
-        supplier_id: replacement.supplier_id,
-        product_id: replacement.product_id,
-        product_name: replacement.product_name,
-        affected_qty: replacement.affected_qty,
-        agreed_qty: replacement.agreed_qty,
-        delivered_qty: 0,
-        commitment_date: replacement.commitment_date,
-        expected_delivery_date: replacement.expected_delivery_date,
-        status: replacement.status,
-        responsible_user_id: userId && userId.length > 20 ? userId : 'd0000000-0000-0000-0000-000000000001',
-        notes: replacement.notes || null
-      }).then(({ error }) => {
-        if (error) console.warn('Supabase replacement insert error:', error);
-      });
+    // Vincular con incidencia de producto en mal estado si existe
+    if (params.originIncidentId) {
+      const incident = this.data.incidents.find((i) => i.id === params.originIncidentId);
+      if (incident && incident.status !== 'resuelto') {
+        incident.status = 'pendiente_reposicion';
+        this.data.incidents = [...this.data.incidents];
+        if (isSupabaseConfigured && supabase) {
+          void this.execSupabase(
+            'Supabase incident status update',
+            supabase.from('supplier_incidents').update({ status: 'pendiente_reposicion' }).eq('id', incident.id)
+          );
+        }
+      }
     }
 
     if (params.originVisitId) {
@@ -1831,11 +2852,13 @@ class DatabaseEngine {
       if (visit) {
         visit.has_replacements_pending = true;
         visit.updated_at = new Date().toISOString();
+        this.markPendingSync(visit.id);
+        void this.syncVisitToSupabase(visit, userName, 'update');
       }
     }
 
-    this.addAuditLog(userId, userName, 'COMPROMISO_REPOSICION_REGISTRADO', 'Visitas Proveedores', replacementNumber, `Compromiso de entrega de ${params.agreedQty} unidades para el ${params.expectedDeliveryDate}`, null, replacement);
-    this.notify();
+    this.addAuditLog(userId, userName, 'COMPROMISO_REPOSICION_REGISTRADO', 'Visitas Proveedores', replacementNumber, `Compromiso de reposición de ${params.agreedQty} unidades para el ${params.expectedDeliveryDate}`, null, replacement);
+    this.persist();
     return replacement;
   }
 
@@ -1847,31 +2870,54 @@ class DatabaseEngine {
   ) {
     const rep = this.data.replacements.find((r) => r.id === replacementId);
     if (!rep) throw new Error('Compromiso de reposición no encontrado');
+    if (qtyDelivered <= 0) throw new Error('La cantidad recibida debe ser mayor a cero');
 
-    rep.delivered_qty += qtyDelivered;
+    const remaining = Math.max(0, rep.agreed_qty - rep.delivered_qty);
+    const effectiveQty = remaining > 0 ? Math.min(qtyDelivered, remaining) : qtyDelivered;
+
+    rep.delivered_qty += effectiveQty;
     if (rep.delivered_qty >= rep.agreed_qty) {
       rep.status = 'completada';
       rep.fulfilled_at = new Date().toISOString();
     } else {
       rep.status = 'entrega_parcial';
     }
+    this.data.replacements = [...this.data.replacements];
+    this.markPendingSync(rep.id);
 
     if (isSupabaseConfigured && supabase) {
-      supabase.from('supplier_replacements').update({
-        delivered_qty: rep.delivered_qty,
-        status: rep.status,
-        updated_at: new Date().toISOString()
-      }).eq('id', replacementId).then(({ error }) => {
-        if (error) console.warn('Supabase replacement update error:', error);
+      void this.execSupabaseResult(
+        'Supabase replacement fulfill update',
+        supabase
+          .from('supplier_replacements')
+          .update({
+            delivered_qty: rep.delivered_qty,
+            status: rep.status,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', replacementId)
+      ).then((res) => {
+        if (res.ok) this.clearPendingSync(rep.id);
       });
     }
 
     const prod = this.data.products.find((p) => p.id === rep.product_id);
     if (prod) {
+      // Si el producto tenía unidades en cuarentena por daño vinculado, liberarlas al reponer
+      if (rep.origin_incident_id && (prod.quarantine_stock || 0) > 0) {
+        prod.quarantine_stock = Math.max(0, (prod.quarantine_stock || 0) - effectiveQty);
+        if (isSupabaseConfigured && supabase) {
+          void this.execSupabase(
+            'Supabase quarantine release on replacement',
+            supabase.from('products').update({ quarantine_stock: prod.quarantine_stock }).eq('id', prod.id)
+          );
+        }
+      }
+
       this.executeKardexMovement({
         productId: prod.id,
         movementType: 'reposicion',
-        quantityIn: qtyDelivered,
+        quantityIn: effectiveQty,
         quantityOut: 0,
         unitCost: prod.cost_price,
         docType: 'reposicion_proveedor',
@@ -1884,8 +2930,46 @@ class DatabaseEngine {
       });
     }
 
-    this.addAuditLog(userId, userName, 'REPOSICION_PROVEEDOR_RECIBIDA', 'Visitas Proveedores', rep.replacement_number, `Recibidas ${qtyDelivered} unidades de reposición`, null, rep);
-    this.notify();
+    // Marcar incidencia vinculada como resuelta al completar la reposición
+    if (rep.origin_incident_id && rep.status === 'completada') {
+      const inc = this.data.incidents.find((i) => i.id === rep.origin_incident_id);
+      if (inc) {
+        inc.status = 'resuelto';
+        inc.resolved_at = new Date().toISOString();
+        inc.resolution_notes = `Repuesto completamente mediante ${rep.replacement_number} (${rep.delivered_qty} unidades)`;
+        this.data.incidents = [...this.data.incidents];
+        if (isSupabaseConfigured && supabase) {
+          void this.execSupabase(
+            'Supabase incident resolve update',
+            supabase
+              .from('supplier_incidents')
+              .update({ status: 'resuelto', resolution_notes: inc.resolution_notes })
+              .eq('id', inc.id)
+          );
+        }
+      }
+    }
+
+    // Recalcular estado de reposiciones pendientes de la visita de origen
+    if (rep.origin_visit_id) {
+      const visit = this.data.visits.find((v) => v.id === rep.origin_visit_id);
+      if (visit) {
+        const stillPending = this.data.replacements.some(
+          (r) =>
+            r.origin_visit_id === visit.id &&
+            r.status !== 'completada' &&
+            r.status !== 'cancelada' &&
+            r.status !== 'rechazada'
+        );
+        visit.has_replacements_pending = stillPending;
+        visit.updated_at = new Date().toISOString();
+        this.markPendingSync(visit.id);
+        void this.syncVisitToSupabase(visit, userName, 'update');
+      }
+    }
+
+    this.addAuditLog(userId, userName, 'REPOSICION_PROVEEDOR_RECIBIDA', 'Visitas Proveedores', rep.replacement_number, `Recibidas ${effectiveQty} unidades de reposición (${rep.delivered_qty}/${rep.agreed_qty})`, null, rep);
+    this.persist();
     return rep;
   }
 
@@ -1893,27 +2977,54 @@ class DatabaseEngine {
     visitId: string,
     closingNotes: string,
     userId: string,
-    userName: string
+    userName: string,
+    extra?: {
+      next_visit_date?: string;
+      next_visit_notes?: string;
+      invoice_amount?: number;
+      payment_amount?: number;
+      payment_method?: SupplierPaymentMethod;
+      payment_reference?: string;
+    }
   ): SupplierVisit {
     const visit = this.data.visits.find((v) => v.id === visitId);
     if (!visit) throw new Error('Visita no encontrada');
 
-    visit.check_out_time = new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    visit.check_out_time = nowIso;
     visit.status = 'finalizada';
     visit.notes = closingNotes ? `${visit.notes || ''}\n[Cierre]: ${closingNotes}`.trim() : visit.notes;
-    visit.acta_generated_at = new Date().toISOString();
-    visit.updated_at = new Date().toISOString();
+    visit.acta_generated_at = nowIso;
+    visit.updated_at = nowIso;
 
-    if (isSupabaseConfigured && supabase) {
-      supabase.from('supplier_visits').update({
-        check_out_time: visit.check_out_time,
-        status: visit.status,
-        notes: visit.notes,
-        updated_at: visit.updated_at
-      }).eq('id', visitId).then(({ error }) => {
-        if (error) console.warn('Supabase visit close update error:', error);
-      });
+    if (extra) {
+      if (extra.next_visit_date !== undefined) {
+        visit.next_visit_date = extra.next_visit_date.trim() || undefined;
+      }
+      if (extra.next_visit_notes !== undefined) {
+        visit.next_visit_notes = extra.next_visit_notes.trim() || undefined;
+      }
+      if (extra.invoice_amount !== undefined) {
+        visit.invoice_amount = Math.max(0, Number(extra.invoice_amount || 0));
+      }
+      if (extra.payment_amount !== undefined) {
+        visit.payment_amount = Math.max(0, Number(extra.payment_amount || 0));
+        if (visit.payment_amount > 0 && !visit.paid_at) {
+          visit.paid_at = nowIso;
+        }
+      }
+      if (extra.payment_method !== undefined) {
+        visit.payment_method = extra.payment_method;
+      }
+      if (extra.payment_reference !== undefined) {
+        visit.payment_reference = extra.payment_reference.trim() || undefined;
+      }
+      visit.payment_status = computeVisitPaymentStatus(visit.invoice_amount, visit.payment_amount);
     }
+
+    this.data.visits = [...this.data.visits];
+    this.markPendingSync(visit.id);
+    void this.syncVisitToSupabase(visit, userName, 'update');
 
     const supplier = this.data.suppliers.find((s) => s.id === visit.supplier_id);
     if (supplier?.email) {
@@ -1927,7 +3038,7 @@ class DatabaseEngine {
     }
 
     this.addAuditLog(userId, userName, 'CIERRE_VISITA_PROVEEDOR', 'Visitas Proveedores', visit.visit_number, `Cierre formal de visita con generación de acta`, null, visit);
-    this.notify();
+    this.persist();
     return visit;
   }
 

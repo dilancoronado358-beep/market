@@ -1,18 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   SupplierVisit,
-  SupplierVisitItem,
-  SupplierIncident,
-  SupplierReturn,
-  SupplierExchange,
-  SupplierReplacement,
-  Product,
+  SupplierPaymentMethod,
 } from '../../types/database';
 import { useStore } from '../../context/StoreContext';
 import { useAuth } from '../../context/AuthContext';
+import { computeVisitPaymentStatus } from '../../lib/databaseState';
 import { Modal } from '../../components/common/Modal';
 import { Button } from '../../components/common/Button';
-import { Input } from '../../components/common/Input';
 import { Badge } from '../../components/common/Badge';
 import { generateActaVisitaPdf } from '../../lib/pdfGenerator';
 import {
@@ -26,8 +21,11 @@ import {
   FileCheck2,
   CheckCircle,
   Clock,
-  FileText,
   Boxes,
+  DollarSign,
+  Save,
+  Wallet,
+  RefreshCw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -36,6 +34,24 @@ interface VisitDetailModalProps {
   onClose: () => void;
   visit: SupplierVisit;
 }
+
+const getOffsetDateStr = (days: number): string => {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const formatDateShort = (dateStr?: string): string => {
+  if (!dateStr) return 'Sin programar';
+  const parts = dateStr.split('-');
+  if (parts.length === 3) {
+    return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  }
+  return new Date(dateStr).toLocaleDateString('es-EC');
+};
 
 export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
   isOpen,
@@ -52,6 +68,8 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
     returns,
     exchanges,
     replacements,
+    cashSessions,
+    updateSupplierVisit,
     addVisitReceiptItem,
     createProductFromVisit,
     reportSupplierIncident,
@@ -63,7 +81,7 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
   } = useStore();
 
   const [activeTab, setActiveTab] = useState<
-    'recepcion' | 'nuevo_producto' | 'retiros' | 'cambios' | 'incidencias' | 'reposiciones' | 'cierre'
+    'recepcion' | 'pago_seguimiento' | 'nuevo_producto' | 'retiros' | 'cambios' | 'incidencias' | 'reposiciones' | 'cierre'
   >('recepcion');
 
   const supplier = suppliers.find((s) => s.id === visit?.supplier_id);
@@ -72,6 +90,28 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
   const returnsOfVisit = returns.filter((r) => r.visit_id === visit?.id);
   const exchangesOfVisit = exchanges.filter((e) => e.visit_id === visit?.id);
   const replacementsOfVisit = replacements.filter((r) => r.origin_visit_id === visit?.id);
+
+  const openCashSession = cashSessions.find((s) => s.status === 'abierta');
+  const totalReceivedAmount = Number(
+    itemsOfVisit.reduce((acc, i) => acc + i.accepted_qty * i.unit_cost, 0).toFixed(2)
+  );
+
+  // Formulario de Pago de Factura y Próxima Visita
+  const [editInvoiceRef, setEditInvoiceRef] = useState(visit?.invoice_or_doc_ref || '');
+  const [editInvoiceAmount, setEditInvoiceAmount] = useState<string>(
+    visit?.invoice_amount ? String(visit.invoice_amount) : ''
+  );
+  const [editPaymentAmount, setEditPaymentAmount] = useState<string>(
+    visit?.payment_amount ? String(visit.payment_amount) : ''
+  );
+  const [editPaymentMethod, setEditPaymentMethod] = useState<SupplierPaymentMethod>(
+    visit?.payment_method || 'efectivo'
+  );
+  const [editPaymentRef, setEditPaymentRef] = useState(visit?.payment_reference || '');
+  const [editNextVisitDate, setEditNextVisitDate] = useState(visit?.next_visit_date || '');
+  const [editNextVisitNotes, setEditNextVisitNotes] = useState(visit?.next_visit_notes || '');
+  const [registerCashDelta, setRegisterCashDelta] = useState(false);
+  const [isSavingPayment, setIsSavingPayment] = useState(false);
 
   // Formulario de Recepción de Mercadería
   const [selectedProductId, setSelectedProductId] = useState('');
@@ -89,11 +129,11 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
   const [npName, setNpName] = useState('');
   const [npCategory, setNpCategory] = useState('');
   const [npBrand, setNpBrand] = useState('');
-  const [npUnit, setNpUnit] = useState('unidad');
+  const [npUnit] = useState('unidad');
   const [npCost, setNpCost] = useState<number>(1.0);
   const [npSalePrice, setNpSalePrice] = useState<number>(1.5);
   const [npIvaRate, setNpIvaRate] = useState<number>(15.0);
-  const [npDeclaredQty, setNpDeclaredQty] = useState<number>(10);
+  const [npDeclaredQty] = useState<number>(10);
   const [npAcceptedQty, setNpAcceptedQty] = useState<number>(10);
 
   // Formulario de Retiro / Devolución
@@ -107,28 +147,83 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
   const [exOrigQty, setExOrigQty] = useState<number>(1);
   const [exReplProdId, setExReplProdId] = useState('');
   const [exReplQty, setExReplQty] = useState<number>(1);
-  const [exReason, setExReason] = useState('Cambio por daño o fecha próxima de vencimiento');
+  const [exReason] = useState('Cambio por daño o fecha próxima de vencimiento');
 
   // Formulario de Compromiso de Reposición
   const [repProdId, setRepProdId] = useState('');
   const [repQty, setRepQty] = useState<number>(1);
-  const [repDate, setRepDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 7);
-    return d.toISOString().split('T')[0];
-  });
+  const [repDate, setRepDate] = useState(() => visit?.next_visit_date || getOffsetDateStr(7));
   const [repNotes, setRepNotes] = useState('');
+  const [partialDeliveryQtys, setPartialDeliveryQtys] = useState<Record<string, number>>({});
 
-  // Formulario de Reporte de Incidencia / Producto Dañado
+  // Formulario de Reporte de Incidencia / Producto en Mal Estado + Reposición
   const [incProductId, setIncProductId] = useState('');
   const [incAffectedQty, setIncAffectedQty] = useState<number>(1);
   const [incDamageReason, setIncDamageReason] = useState('');
   const [incLotNumber, setIncLotNumber] = useState('');
+  const [incScheduleReplacement, setIncScheduleReplacement] = useState<boolean>(true);
+  const [incRepDate, setIncRepDate] = useState<string>(() => visit?.next_visit_date || getOffsetDateStr(7));
+  const [incRepNotes, setIncRepNotes] = useState<string>('');
 
   // Cierre de Visita
   const [closingNotes, setClosingNotes] = useState('');
 
+  useEffect(() => {
+    if (!visit?.id) return;
+    setEditInvoiceRef(visit.invoice_or_doc_ref || '');
+    setEditInvoiceAmount(visit.invoice_amount ? String(visit.invoice_amount) : '');
+    setEditPaymentAmount(visit.payment_amount ? String(visit.payment_amount) : '');
+    setEditPaymentMethod(visit.payment_method || 'efectivo');
+    setEditPaymentRef(visit.payment_reference || '');
+    setEditNextVisitDate(visit.next_visit_date || '');
+    setEditNextVisitNotes(visit.next_visit_notes || '');
+    setRegisterCashDelta(false);
+    if (visit.next_visit_date) {
+      setRepDate(visit.next_visit_date);
+      setIncRepDate(visit.next_visit_date);
+    }
+  }, [
+    visit?.id,
+    visit?.invoice_or_doc_ref,
+    visit?.invoice_amount,
+    visit?.payment_amount,
+    visit?.payment_method,
+    visit?.payment_reference,
+    visit?.next_visit_date,
+    visit?.next_visit_notes,
+  ]);
+
   if (!visit || !visit.id) return null;
+
+  const parsedEditInvoice = Math.max(0, parseFloat(editInvoiceAmount) || 0);
+  const parsedEditPayment = Math.max(0, parseFloat(editPaymentAmount) || 0);
+  const previewPaymentStatus = computeVisitPaymentStatus(parsedEditInvoice, parsedEditPayment);
+  const previewPendingBalance = Math.max(0, Number((parsedEditInvoice - parsedEditPayment).toFixed(2)));
+  const cashPaymentDelta = Number((parsedEditPayment - Number(visit.payment_amount || 0)).toFixed(2));
+
+  // Guardar Pago de Factura y Próxima Visita
+  const handleSavePaymentAndNextVisit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingPayment(true);
+    try {
+      await updateSupplierVisit(visit.id, {
+        invoice_or_doc_ref: editInvoiceRef,
+        invoice_amount: parsedEditInvoice,
+        payment_amount: parsedEditPayment,
+        payment_method: editPaymentMethod,
+        payment_status: previewPaymentStatus,
+        payment_reference: editPaymentRef,
+        next_visit_date: editNextVisitDate,
+        next_visit_notes: editNextVisitNotes,
+        register_cash_outflow: registerCashDelta && editPaymentMethod === 'efectivo' && cashPaymentDelta > 0,
+      });
+      setRegisterCashDelta(false);
+    } catch (err: any) {
+      toast.error(err?.message || 'Error al guardar pago y próxima visita');
+    } finally {
+      setIsSavingPayment(false);
+    }
+  };
 
   // Manejador selección de producto para auto-cargar costo
   const handleSelectProduct = (prodId: string) => {
@@ -161,7 +256,6 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
         differenceReason: differenceReason || (isDamaged ? 'Mercadería dañada o con diferencias' : undefined),
       });
 
-      // Reset
       setSelectedProductId('');
       setDeclaredQty(1);
       setAcceptedQty(1);
@@ -195,7 +289,7 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
           iva_rate: npIvaRate,
         },
         {
-          declaredQty: npDeclaredQty,
+          declaredQty: Math.max(npDeclaredQty, npAcceptedQty),
           acceptedQty: npAcceptedQty,
           rejectedQty: 0,
           notes: 'Producto nuevo ingresado durante la visita de proveedor',
@@ -203,7 +297,6 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
       );
 
       setActiveTab('recepcion');
-      // Reset
       setNpCode('');
       setNpBarcode('');
       setNpName('');
@@ -259,7 +352,7 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
   const handleCreateReplacement = (e: React.FormEvent) => {
     e.preventDefault();
     if (!repProdId) {
-      toast.error('Seleccione el producto para el compromiso');
+      toast.error('Seleccione el producto para el compromiso de reposición');
       return;
     }
 
@@ -269,8 +362,8 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
       productId: repProdId,
       affectedQty: repQty,
       agreedQty: repQty,
-      expectedDeliveryDate: repDate,
-      notes: repNotes,
+      expectedDeliveryDate: repDate || editNextVisitDate || getOffsetDateStr(7),
+      notes: repNotes.trim() || undefined,
     });
 
     setRepProdId('');
@@ -278,15 +371,15 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
     setRepNotes('');
   };
 
-  // Reportar Incidencia de Producto Dañado
+  // Reportar Incidencia de Producto en Mal Estado (con opción de reposición automática)
   const handleReportIncident = (e: React.FormEvent) => {
     e.preventDefault();
     if (!incProductId) {
-      toast.error('Seleccione el producto afectado');
+      toast.error('Seleccione el producto en mal estado');
       return;
     }
     if (!incDamageReason.trim()) {
-      toast.error('Indique el motivo o descripción del daño');
+      toast.error('Indique el motivo o descripción del mal estado');
       return;
     }
 
@@ -301,12 +394,30 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
       damage_reason: incDamageReason.trim(),
       estimated_value: estimatedValue,
       lot_number: incLotNumber.trim() || undefined,
+      schedule_replacement: incScheduleReplacement,
+      expected_delivery_date: incRepDate || editNextVisitDate || getOffsetDateStr(7),
+      replacement_notes: incRepNotes.trim() || undefined,
     });
 
     setIncProductId('');
     setIncAffectedQty(1);
     setIncDamageReason('');
     setIncLotNumber('');
+    setIncRepNotes('');
+  };
+
+  // Solicitar reposición rápida desde un producto dañado ya reportado
+  const handleRequestReplacementFromIncident = (inc: any) => {
+    createSupplierReplacement({
+      originVisitId: visit.id,
+      originIncidentId: inc.id,
+      supplierId: visit.supplier_id,
+      productId: inc.product_id,
+      affectedQty: inc.affected_qty,
+      agreedQty: inc.affected_qty,
+      expectedDeliveryDate: editNextVisitDate || visit.next_visit_date || getOffsetDateStr(7),
+      notes: `Reposición vinculada a ${inc.incident_number}: ${inc.damage_reason}`,
+    });
   };
 
   // Descargar Acta en PDF
@@ -330,8 +441,21 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
       toast.info('Esta visita ya ha sido cerrada previamente');
       return;
     }
-    closeSupplierVisit(visit.id, closingNotes);
+    closeSupplierVisit(visit.id, closingNotes, {
+      next_visit_date: editNextVisitDate,
+      next_visit_notes: editNextVisitNotes,
+      invoice_amount: parsedEditInvoice,
+      payment_amount: parsedEditPayment,
+      payment_method: editPaymentMethod,
+      payment_reference: editPaymentRef,
+    });
   };
+
+  const currentPaymentStatus = computeVisitPaymentStatus(visit.invoice_amount, visit.payment_amount);
+  const currentPendingBalance = Math.max(
+    0,
+    Number(((visit.invoice_amount || 0) - (visit.payment_amount || 0)).toFixed(2))
+  );
 
   return (
     <Modal
@@ -372,7 +496,7 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
     >
       <div className="space-y-6">
         {/* Cabecera del Expediente */}
-        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
           <div>
             <span className="text-slate-400 font-semibold block uppercase text-[10px]">Estado Visita</span>
             <span className="font-bold text-slate-800 dark:text-white capitalize">
@@ -381,29 +505,60 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
           </div>
 
           <div>
-            <span className="text-slate-400 font-semibold block uppercase text-[10px]">Hora de Llegada</span>
+            <span className="text-slate-400 font-semibold block uppercase text-[10px]">Llegada</span>
             <span className="font-medium text-slate-800 dark:text-white flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 text-brand-500" />
-              {new Date(visit.check_in_time).toLocaleString('es-EC')}
+              <Clock className="w-3.5 h-3.5 text-brand-500 shrink-0" />
+              {new Date(visit.check_in_time).toLocaleString('es-EC', {
+                day: '2-digit',
+                month: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
             </span>
           </div>
 
           <div>
             <span className="text-slate-400 font-semibold block uppercase text-[10px]">Factura / Guía Ref</span>
-            <span className="font-mono font-medium text-slate-800 dark:text-white">
-              {visit.invoice_or_doc_ref || 'Sin documento asignado'}
+            <span className="font-mono font-medium text-slate-800 dark:text-white truncate block">
+              {visit.invoice_or_doc_ref || 'Sin documento'}
             </span>
           </div>
 
           <div>
-            <span className="text-slate-400 font-semibold block uppercase text-[10px]">Alertas Activas</span>
+            <span className="text-slate-400 font-semibold block uppercase text-[10px]">Pago Factura</span>
+            <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400 block">
+              ${Number(visit.payment_amount || 0).toFixed(2)}
+              {Number(visit.invoice_amount || 0) > 0 && (
+                <span className="text-slate-400 font-normal"> / ${Number(visit.invoice_amount).toFixed(2)}</span>
+              )}
+            </span>
+            <span className="text-[10px] capitalize text-slate-500">
+              {currentPaymentStatus === 'pagado'
+                ? `Pagado (${visit.payment_method || 'efectivo'})`
+                : currentPaymentStatus === 'parcial'
+                ? `Parcial • Saldo $${currentPendingBalance.toFixed(2)}`
+                : 'Pendiente'}
+            </span>
+          </div>
+
+          <div>
+            <span className="text-slate-400 font-semibold block uppercase text-[10px]">Próxima Visita</span>
+            <span className="font-bold text-blue-700 dark:text-blue-400 flex items-center gap-1">
+              <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+              {formatDateShort(visit.next_visit_date)}
+            </span>
+          </div>
+
+          <div>
+            <span className="text-slate-400 font-semibold block uppercase text-[10px]">Mal Estado / Rep.</span>
             <span className="font-medium">
-              {visit.has_incidents ? (
-                <span className="text-rose-500 font-bold flex items-center gap-1">
-                  <AlertTriangle className="w-3.5 h-3.5" /> Con Daños/Incidencias
+              {incidentsOfVisit.length > 0 || replacementsOfVisit.some((r) => r.status !== 'completada') ? (
+                <span className="text-rose-600 dark:text-rose-400 font-bold flex items-center gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  {incidentsOfVisit.length} daño(s) • {replacementsOfVisit.filter((r) => r.status !== 'completada').length} rep.
                 </span>
               ) : (
-                <span className="text-emerald-500 font-bold">Sin anomalías</span>
+                <span className="text-emerald-600 dark:text-emerald-400 font-bold">Sin anomalías</span>
               )}
             </span>
           </div>
@@ -413,17 +568,19 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
         <div className="flex border-b border-slate-200 dark:border-slate-800 gap-1 overflow-x-auto text-xs font-semibold">
           {[
             { id: 'recepcion', label: `Mercadería Recibida (${itemsOfVisit.length})`, icon: <Boxes className="w-4 h-4" /> },
-            { id: 'nuevo_producto', label: 'Crear Producto en Visita', icon: <PackagePlus className="w-4 h-4" /> },
-            { id: 'retiros', label: `Mercadería que se Lleva (${returnsOfVisit.length})`, icon: <RotateCcw className="w-4 h-4" /> },
-            { id: 'cambios', label: `Cambios Mano a Mano (${exchangesOfVisit.length})`, icon: <ArrowRightLeft className="w-4 h-4" /> },
-            { id: 'incidencias', label: `Productos Dañados (${incidentsOfVisit.length})`, icon: <AlertTriangle className="w-4 h-4 text-rose-500" /> },
-            { id: 'reposiciones', label: `Reposiciones Acordadas (${replacementsOfVisit.length})`, icon: <CalendarClock className="w-4 h-4 text-blue-500" /> },
-            { id: 'cierre', label: 'Acta & Cierre Formal', icon: <FileCheck2 className="w-4 h-4" /> },
+            { id: 'pago_seguimiento', label: 'Pago & Próxima Visita', icon: <DollarSign className="w-4 h-4 text-emerald-600" /> },
+            { id: 'incidencias', label: `Mal Estado (${incidentsOfVisit.length})`, icon: <AlertTriangle className="w-4 h-4 text-rose-500" /> },
+            { id: 'reposiciones', label: `Reposiciones (${replacementsOfVisit.length})`, icon: <CalendarClock className="w-4 h-4 text-blue-500" /> },
+            { id: 'nuevo_producto', label: 'Crear Producto', icon: <PackagePlus className="w-4 h-4" /> },
+            { id: 'retiros', label: `Retiros (${returnsOfVisit.length})`, icon: <RotateCcw className="w-4 h-4" /> },
+            { id: 'cambios', label: `Cambios (${exchangesOfVisit.length})`, icon: <ArrowRightLeft className="w-4 h-4" /> },
+            { id: 'cierre', label: 'Acta & Cierre', icon: <FileCheck2 className="w-4 h-4" /> },
           ].map((tab) => (
             <button
               key={tab.id}
+              type="button"
               onClick={() => setActiveTab(tab.id as any)}
-              className={`flex items-center gap-2 px-3 py-2.5 border-b-2 whitespace-nowrap transition-colors ${
+              className={`flex items-center gap-1.5 px-3 py-2.5 border-b-2 whitespace-nowrap transition-colors ${
                 activeTab === tab.id
                   ? 'border-brand-600 text-brand-600 dark:text-brand-400 dark:border-brand-400'
                   : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
@@ -438,7 +595,6 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
         {/* 1. TAB: RECEPCIÓN DE MERCADERÍA */}
         {activeTab === 'recepcion' && (
           <div className="space-y-6">
-            {/* Formulario de agregar línea */}
             {visit.status !== 'finalizada' && (
               <form onSubmit={handleAddReceiptItem} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-850/50 space-y-4">
                 <div className="flex items-center justify-between">
@@ -505,7 +661,7 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 text-emerald-600">
+                    <label className="block text-xs font-semibold text-emerald-600 mb-1">
                       Cant. Aceptada (Venta)
                     </label>
                     <input
@@ -522,7 +678,7 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 text-rose-500">
+                    <label className="block text-xs font-semibold text-rose-500 mb-1">
                       Cant. Rechazada / Dañada
                     </label>
                     <input
@@ -584,7 +740,6 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
               </form>
             )}
 
-            {/* Tabla de líneas recibidas */}
             <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
               <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-850 font-bold uppercase text-slate-500">
@@ -649,7 +804,227 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
           </div>
         )}
 
-        {/* 2. TAB: CREAR PRODUCTO NUEVO EN VISITA */}
+        {/* 2. TAB: PAGO DE FACTURA AL PROVEEDOR & PRÓXIMA VISITA */}
+        {activeTab === 'pago_seguimiento' && (
+          <form onSubmit={handleSavePaymentAndNextVisit} className="space-y-5 text-xs">
+            {/* Pago de Factura */}
+            <div className="p-4 rounded-xl bg-emerald-50/40 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/50 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                    <DollarSign className="w-4 h-4" />
+                    Pago (Monto) de Factura al Proveedor
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    Registre o actualice el valor de factura, el monto pagado y el saldo pendiente con el proveedor.
+                  </p>
+                </div>
+                <Badge
+                  variant={
+                    previewPaymentStatus === 'pagado'
+                      ? 'success'
+                      : previewPaymentStatus === 'parcial'
+                      ? 'warning'
+                      : 'neutral'
+                  }
+                >
+                  {previewPaymentStatus === 'pagado'
+                    ? 'PAGADO'
+                    : previewPaymentStatus === 'parcial'
+                    ? `PAGO PARCIAL • SALDO $${previewPendingBalance.toFixed(2)}`
+                    : 'PENDIENTE DE PAGO'}
+                </Badge>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    N° Factura / Guía
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="FAC-001-002-000123"
+                    value={editInvoiceRef}
+                    onChange={(e) => setEditInvoiceRef(e.target.value)}
+                    className="input-field font-mono"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Monto Total Factura ($)
+                    </label>
+                    {totalReceivedAmount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setEditInvoiceAmount(totalReceivedAmount.toFixed(2))}
+                        className="text-[10px] font-bold text-brand-600 hover:underline"
+                      >
+                        Usar recibido (${totalReceivedAmount.toFixed(2)})
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="0.00"
+                    value={editInvoiceAmount}
+                    onChange={(e) => setEditInvoiceAmount(e.target.value)}
+                    className="input-field font-mono font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                      Monto Pagado ($)
+                    </label>
+                    {parsedEditInvoice > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setEditPaymentAmount(parsedEditInvoice.toFixed(2))}
+                        className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                      >
+                        Pagar total
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="0.00"
+                    value={editPaymentAmount}
+                    onChange={(e) => setEditPaymentAmount(e.target.value)}
+                    className="input-field font-mono font-bold text-emerald-700 dark:text-emerald-300"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Forma de Pago
+                  </label>
+                  <select
+                    value={editPaymentMethod}
+                    onChange={(e) => setEditPaymentMethod(e.target.value as SupplierPaymentMethod)}
+                    className="input-field"
+                  >
+                    <option value="efectivo">Efectivo</option>
+                    <option value="transferencia">Transferencia Bancaria</option>
+                    <option value="cheque">Cheque</option>
+                    <option value="credito">Crédito / A plazo</option>
+                    <option value="pendiente">Pendiente de pago</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Referencia / Comprobante de Pago
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ej: Recibo de caja #102, Transferencia Pichincha #9981"
+                    value={editPaymentRef}
+                    onChange={(e) => setEditPaymentRef(e.target.value)}
+                    className="input-field"
+                  />
+                </div>
+
+                <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between">
+                  <span className="text-slate-500 font-semibold">Saldo Pendiente por Pagar:</span>
+                  <span className={`font-mono text-base font-extrabold ${previewPendingBalance > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
+                    ${previewPendingBalance.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+
+              {editPaymentMethod === 'efectivo' && cashPaymentDelta > 0 && openCashSession && (
+                <label className="flex items-center gap-2 pt-1 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={registerCashDelta}
+                    onChange={(e) => setRegisterCashDelta(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <Wallet className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>
+                    Registrar egreso adicional de ${cashPaymentDelta.toFixed(2)} en el turno de caja activo ({openCashSession.session_number})
+                  </span>
+                </label>
+              )}
+            </div>
+
+            {/* Próxima Visita */}
+            <div className="p-4 rounded-xl bg-blue-50/40 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-900/50 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-blue-800 dark:text-blue-300 flex items-center gap-1.5">
+                    <CalendarClock className="w-4 h-4" />
+                    Programación de Próxima Visita
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    Defina cuándo regresará este proveedor para nuevas entregas, cobros o reposiciones.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1">
+                  {[
+                    { label: '+7 días', days: 7 },
+                    { label: '+15 días', days: 15 },
+                    { label: '+30 días', days: 30 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.days}
+                      type="button"
+                      onClick={() => setEditNextVisitDate(getOffsetDateStr(opt.days))}
+                      className="px-2 py-1 rounded bg-white dark:bg-slate-800 border border-blue-200 dark:border-blue-800 text-[10px] font-bold text-blue-700 dark:text-blue-300 hover:bg-blue-100"
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Fecha de Próxima Visita
+                  </label>
+                  <input
+                    type="date"
+                    value={editNextVisitDate}
+                    onChange={(e) => setEditNextVisitDate(e.target.value)}
+                    className="input-field font-semibold"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Notas / Pedidos para la Próxima Visita
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ej: Traer reposición pendiente y pedido de bebidas para fin de semana..."
+                    value={editNextVisitNotes}
+                    onChange={(e) => setEditNextVisitNotes(e.target.value)}
+                    className="input-field"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <Button type="submit" size="md" isLoading={isSavingPayment} icon={<Save className="w-4 h-4" />}>
+                Guardar Pago & Próxima Visita
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {/* 3. TAB: CREAR PRODUCTO NUEVO EN VISITA */}
         {activeTab === 'nuevo_producto' && (
           <form onSubmit={handleCreateProductInVisit} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-850/50 space-y-4">
             <div>
@@ -781,7 +1156,7 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 text-brand-600">
+                <label className="block text-xs font-semibold text-brand-600 mb-1">
                   Cant. Recibida Ahora
                 </label>
                 <input
@@ -803,7 +1178,7 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
           </form>
         )}
 
-        {/* 3. TAB: MERCADERÍA QUE SE LLEVA EL PROVEEDOR */}
+        {/* 4. TAB: MERCADERÍA QUE SE LLEVA EL PROVEEDOR */}
         {activeTab === 'retiros' && (
           <div className="space-y-6">
             {visit.status !== 'finalizada' && (
@@ -892,7 +1267,9 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
                       </Badge>
                     </div>
                     <p className="text-slate-500 mt-1">
-                      {ret.items.map((i) => `${i.quantity}x ${i.product_name} (${i.reason})`).join(', ')}
+                      {(ret.items || []).length > 0
+                        ? (ret.items || []).map((i) => `${i.quantity}x ${i.product_name} (${i.reason})`).join(', ')
+                        : ret.notes || 'Retiro registrado'}
                     </p>
                   </div>
 
@@ -910,7 +1287,7 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
           </div>
         )}
 
-        {/* 4. TAB: CAMBIOS MANO A MANO */}
+        {/* 5. TAB: CAMBIOS MANO A MANO */}
         {activeTab === 'cambios' && (
           <div className="space-y-6">
             {visit.status !== 'finalizada' && (
@@ -920,7 +1297,6 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
                 </h4>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {/* Salida del Original */}
                   <div className="p-3 rounded-lg border border-rose-200 dark:border-rose-950/60 bg-rose-50/30 dark:bg-rose-950/20 space-y-2">
                     <span className="text-[11px] font-bold text-rose-600 block uppercase">
                       1. Producto que Sale (Dañado/Vencido)
@@ -947,7 +1323,6 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
                     />
                   </div>
 
-                  {/* Entrada del Reemplazo */}
                   <div className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-950/60 bg-emerald-50/30 dark:bg-emerald-950/20 space-y-2">
                     <span className="text-[11px] font-bold text-emerald-600 block uppercase">
                       2. Producto de Reemplazo (Nuevo y Aceptado)
@@ -989,10 +1364,12 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
                   <div>
                     <span className="font-bold text-slate-900 dark:text-white">{exc.exchange_number}</span>
                     <p className="text-slate-500 mt-1">
-                      {exc.items.map((i) => `Se cambió ${i.original_qty}x ${i.original_product_name} por ${i.replacement_qty}x ${i.replacement_product_name}`).join(', ')}
+                      {(exc.items || []).length > 0
+                        ? (exc.items || []).map((i) => `Se cambió ${i.original_qty}x ${i.original_product_name} por ${i.replacement_qty}x ${i.replacement_product_name}`).join(', ')
+                        : exc.notes || 'Cambio mano a mano registrado'}
                     </p>
                     <span className="text-[11px] text-slate-400">
-                      Diferencia: ${exc.price_difference.toFixed(2)} ({exc.treatment_of_difference})
+                      Diferencia: ${Number(exc.price_difference || 0).toFixed(2)} ({exc.treatment_of_difference || 'Sin diferencia'})
                     </span>
                   </div>
                   <Badge variant="success">Completado</Badge>
@@ -1007,230 +1384,349 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
           </div>
         )}
 
-        {/* 5. TAB: PRODUCTOS DAÑADOS / INCIDENCIAS */}
+        {/* 6. TAB: PRODUCTOS EN MAL ESTADO & SOLICITUD DE REPOSICIÓN */}
         {activeTab === 'incidencias' && (
           <div className="space-y-6">
-            {visit.status !== 'finalizada' && (
-              <form onSubmit={handleReportIncident} className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/30 dark:bg-rose-950/20 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400">
-                    Reportar Incidencia / Producto Dañado en Visita
-                  </h4>
-                  <span className="text-[11px] text-slate-400">
-                    Genera notificación automática y respaldo de reclamo al proveedor
-                  </span>
-                </div>
+            <form onSubmit={handleReportIncident} className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/30 dark:bg-rose-950/20 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400">
+                  Reportar Producto en Mal Estado y Solicitar Reposición
+                </h4>
+                <span className="text-[11px] text-slate-500">
+                  Envía a cuarentena y programa la reposición automática con el proveedor
+                </span>
+              </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Producto Afectado *
-                    </label>
-                    <select
-                      value={incProductId}
-                      onChange={(e) => setIncProductId(e.target.value)}
-                      className="input-field"
-                      required
-                    >
-                      <option value="">-- Seleccionar Producto --</option>
-                      {products.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({p.internal_code}) — Costo: ${p.cost_price.toFixed(2)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Cantidad Dañada *
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      value={incAffectedQty}
-                      onChange={(e) => setIncAffectedQty(parseInt(e.target.value) || 1)}
-                      className="input-field font-bold text-rose-600"
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Lote (Opcional)
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Ej: L-2026-A"
-                      value={incLotNumber}
-                      onChange={(e) => setIncLotNumber(e.target.value)}
-                      className="input-field"
-                    />
-                  </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Producto en Mal Estado *
+                  </label>
+                  <select
+                    value={incProductId}
+                    onChange={(e) => setIncProductId(e.target.value)}
+                    className="input-field"
+                    required
+                  >
+                    <option value="">-- Seleccionar Producto --</option>
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.internal_code}) — Costo: ${p.cost_price.toFixed(2)}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Motivo / Descripción del Daño *
+                    Cantidad en Mal Estado *
                   </label>
                   <input
-                    type="text"
-                    placeholder="Ej: Envase abollado, sello de seguridad roto, producto próximo a caducar..."
-                    value={incDamageReason}
-                    onChange={(e) => setIncDamageReason(e.target.value)}
-                    className="input-field"
+                    type="number"
+                    min="1"
+                    value={incAffectedQty}
+                    onChange={(e) => setIncAffectedQty(Math.max(1, parseInt(e.target.value) || 1))}
+                    className="input-field font-bold text-rose-600"
                     required
                   />
                 </div>
 
-                <div className="flex justify-end">
-                  <Button type="submit" variant="danger" size="sm" icon={<AlertTriangle className="w-4 h-4" />}>
-                    Reportar Incidencia
-                  </Button>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Lote (Opcional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ej: L-2026-A"
+                    value={incLotNumber}
+                    onChange={(e) => setIncLotNumber(e.target.value)}
+                    className="input-field"
+                  />
                 </div>
-              </form>
-            )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Motivo / Descripción del Mal Estado *
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ej: Envase abollado, sello de seguridad roto, producto vencido o con humedad..."
+                  value={incDamageReason}
+                  onChange={(e) => setIncDamageReason(e.target.value)}
+                  className="input-field"
+                  required
+                />
+              </div>
+
+              {/* Vinculación directa con Reposición */}
+              <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-900/50 space-y-3">
+                <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-blue-700 dark:text-blue-400">
+                  <input
+                    type="checkbox"
+                    checked={incScheduleReplacement}
+                    onChange={(e) => setIncScheduleReplacement(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600"
+                  />
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Agendar compromiso de reposición automáticamente para este producto</span>
+                </label>
+
+                {incScheduleReplacement && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Fecha Prometida de Reposición
+                      </label>
+                      <input
+                        type="date"
+                        value={incRepDate}
+                        onChange={(e) => setIncRepDate(e.target.value)}
+                        className="input-field py-2 text-xs"
+                        required
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Notas de Reposición (Opcional)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ej: El proveedor repondrá sin costo en la próxima visita"
+                        value={incRepNotes}
+                        onChange={(e) => setIncRepNotes(e.target.value)}
+                        className="input-field py-2 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end">
+                <Button type="submit" variant="danger" size="sm" icon={<AlertTriangle className="w-4 h-4" />}>
+                  {incScheduleReplacement ? 'Reportar Mal Estado y Agendar Reposición' : 'Reportar Producto en Mal Estado'}
+                </Button>
+              </div>
+            </form>
 
             <div className="flex items-center justify-between">
               <h4 className="text-xs font-bold uppercase tracking-wider text-rose-600">
-                Incidencias Registradas de Mercadería Dañada
+                Productos en Mal Estado Registrados ({incidentsOfVisit.length})
               </h4>
               <span className="text-xs text-slate-400">
-                Aislados en stock de cuarentena fuera del inventario disponible
+                Aislados en stock de cuarentena fuera del inventario vendible
               </span>
             </div>
 
             <div className="space-y-3">
-              {incidentsOfVisit.map((inc) => (
-                <div key={inc.id} className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/40 bg-rose-50/20 dark:bg-rose-950/20 space-y-2 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-rose-700 dark:text-rose-400">{inc.incident_number}</span>
-                    <Badge variant="danger">{inc.status.replace('_', ' ')}</Badge>
+              {incidentsOfVisit.map((inc) => {
+                const linkedRep = replacementsOfVisit.find(
+                  (r) => r.origin_incident_id === inc.id || (r.product_id === inc.product_id && r.affected_qty === inc.affected_qty)
+                );
+                return (
+                  <div key={inc.id} className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/40 bg-rose-50/20 dark:bg-rose-950/20 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-rose-700 dark:text-rose-400">{inc.incident_number}</span>
+                        <Badge variant={inc.status === 'resuelto' ? 'success' : inc.status === 'pendiente_reposicion' ? 'info' : 'danger'}>
+                          {inc.status.replace('_', ' ')}
+                        </Badge>
+                        {linkedRep && (
+                          <span className="px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-[10px] font-bold">
+                            Reposición: {linkedRep.replacement_number} ({linkedRep.delivered_qty}/{linkedRep.agreed_qty})
+                          </span>
+                        )}
+                      </div>
+
+                      {!linkedRep && inc.status !== 'resuelto' && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<RefreshCw className="w-3.5 h-3.5" />}
+                          onClick={() => handleRequestReplacementFromIncident(inc)}
+                        >
+                          Solicitar Reposición
+                        </Button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-slate-600 dark:text-slate-300">
+                      <div>
+                        <span className="text-slate-400 block text-[10px]">Producto</span>
+                        <span className="font-semibold text-slate-900 dark:text-white">{inc.product_name}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block text-[10px]">Cantidad en Mal Estado</span>
+                        <span className="font-bold text-rose-600">{inc.affected_qty} unidades</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block text-[10px]">Valor Estimado</span>
+                        <span className="font-mono font-bold">${Number(inc.estimated_value || 0).toFixed(2)}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block text-[10px]">Ubicación Física</span>
+                        <span>{inc.physical_location}</span>
+                      </div>
+                    </div>
+
+                    <p className="text-slate-600 dark:text-slate-400 pt-1 border-t border-rose-200/50 dark:border-rose-900/30">
+                      <span className="font-semibold">Motivo:</span> {inc.damage_reason}
+                      {inc.lot_number ? ` • Lote: ${inc.lot_number}` : ''}
+                    </p>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-slate-600 dark:text-slate-300">
-                    <div>
-                      <span className="text-slate-400 block text-[10px]">Producto</span>
-                      <span className="font-semibold">{inc.product_name}</span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 block text-[10px]">Cantidad Afectada</span>
-                      <span className="font-bold text-rose-600">{inc.affected_qty} unidades</span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 block text-[10px]">Valor Estimado</span>
-                      <span className="font-mono font-bold">${inc.estimated_value.toFixed(2)}</span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 block text-[10px]">Ubicación Física</span>
-                      <span>{inc.physical_location}</span>
-                    </div>
-                  </div>
-                  <p className="text-slate-500 pt-1 border-t border-rose-200/50 dark:border-rose-900/30">
-                    Motivo: {inc.damage_reason}
-                  </p>
-                </div>
-              ))}
+                );
+              })}
               {incidentsOfVisit.length === 0 && (
                 <p className="text-center py-8 text-xs text-slate-400">
-                  No existen incidencias reportadas en este expediente.
+                  No existen productos en mal estado reportados en este expediente.
                 </p>
               )}
             </div>
           </div>
         )}
 
-        {/* 6. TAB: COMPROMISOS DE REPOSICIÓN PENDIENTES */}
+        {/* 7. TAB: COMPROMISOS DE REPOSICIÓN PENDIENTES */}
         {activeTab === 'reposiciones' && (
           <div className="space-y-6">
-            {visit.status !== 'finalizada' && (
-              <form onSubmit={handleCreateReplacement} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-850/50 space-y-4">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-blue-600">
-                  Agendar Compromiso de Reposición a Futuro
-                </h4>
+            <form onSubmit={handleCreateReplacement} className="p-4 rounded-xl border border-blue-200 dark:border-blue-900/50 bg-blue-50/30 dark:bg-blue-950/20 space-y-4">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400">
+                Agendar Compromiso de Reposición por Productos en Mal Estado / Faltantes
+              </h4>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Producto a Reponer
-                    </label>
-                    <select
-                      value={repProdId}
-                      onChange={(e) => setRepProdId(e.target.value)}
-                      className="input-field"
-                      required
-                    >
-                      <option value="">-- Seleccionar --</option>
-                      {products.map((p) => (
-                        <option key={p.id} value={p.id}>{p.name}</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Cantidad Acordada
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      value={repQty}
-                      onChange={(e) => setRepQty(parseInt(e.target.value) || 1)}
-                      className="input-field"
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Fecha Prometida de Entrega (SLA)
-                    </label>
-                    <input
-                      type="date"
-                      value={repDate}
-                      onChange={(e) => setRepDate(e.target.value)}
-                      className="input-field"
-                      required
-                    />
-                  </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Producto a Reponer *
+                  </label>
+                  <select
+                    value={repProdId}
+                    onChange={(e) => setRepProdId(e.target.value)}
+                    className="input-field"
+                    required
+                  >
+                    <option value="">-- Seleccionar --</option>
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name} ({p.internal_code})</option>
+                    ))}
+                  </select>
                 </div>
 
-                <div className="flex justify-end">
-                  <Button type="submit" size="sm" icon={<CalendarClock className="w-4 h-4" />}>
-                    Agendar Compromiso
-                  </Button>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Cantidad Acordada *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={repQty}
+                    onChange={(e) => setRepQty(Math.max(1, parseInt(e.target.value) || 1))}
+                    className="input-field font-bold"
+                    required
+                  />
                 </div>
-              </form>
-            )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Fecha Prometida de Reposición *
+                  </label>
+                  <input
+                    type="date"
+                    value={repDate}
+                    onChange={(e) => setRepDate(e.target.value)}
+                    className="input-field"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Motivo / Observaciones de Reposición
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ej: Reposición por 4 unidades con empaque roto / caducadas"
+                  value={repNotes}
+                  onChange={(e) => setRepNotes(e.target.value)}
+                  className="input-field"
+                />
+              </div>
+
+              <div className="flex justify-end">
+                <Button type="submit" size="sm" icon={<CalendarClock className="w-4 h-4" />}>
+                  Agendar Compromiso de Reposición
+                </Button>
+              </div>
+            </form>
 
             <div className="space-y-3">
-              {replacementsOfVisit.map((rep) => (
-                <div key={rep.id} className="p-4 rounded-xl border border-blue-200 dark:border-blue-900/40 bg-blue-50/20 dark:bg-blue-950/20 flex items-center justify-between text-xs">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-blue-700 dark:text-blue-400">{rep.replacement_number}</span>
-                      <Badge variant={rep.status === 'completada' ? 'success' : 'info'}>
-                        {rep.status.replace('_', ' ')}
-                      </Badge>
-                    </div>
-                    <p className="font-medium text-slate-900 dark:text-white">
-                      {rep.agreed_qty}x {rep.product_name}
-                    </p>
-                    <p className="text-slate-400 text-[11px]">
-                      Fecha Límite: <span className="font-bold text-slate-700 dark:text-slate-200">{rep.expected_delivery_date}</span>
-                    </p>
-                  </div>
+              {replacementsOfVisit.map((rep) => {
+                const remaining = Math.max(0, rep.agreed_qty - rep.delivered_qty);
+                const deliveryQty = partialDeliveryQtys[rep.id] ?? remaining;
+                const progressPct = rep.agreed_qty > 0 ? Math.min(100, Math.round((rep.delivered_qty / rep.agreed_qty) * 100)) : 0;
 
-                  {rep.status !== 'completada' && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => fulfillSupplierReplacement(rep.id, rep.agreed_qty)}
-                    >
-                      Confirmar Entrega Ahora
-                    </Button>
-                  )}
-                </div>
-              ))}
+                return (
+                  <div key={rep.id} className="p-4 rounded-xl border border-blue-200 dark:border-blue-900/40 bg-blue-50/20 dark:bg-blue-950/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                    <div className="space-y-1.5 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-blue-700 dark:text-blue-400">{rep.replacement_number}</span>
+                        <Badge variant={rep.status === 'completada' ? 'success' : rep.status === 'entrega_parcial' ? 'warning' : 'info'}>
+                          {rep.status.replace('_', ' ')}
+                        </Badge>
+                        <span className="font-mono text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                          {rep.delivered_qty} / {rep.agreed_qty} repuestas
+                        </span>
+                      </div>
+                      <p className="font-semibold text-slate-900 dark:text-white">
+                        {rep.agreed_qty}x {rep.product_name}
+                      </p>
+                      {rep.notes && (
+                        <p className="text-slate-500 text-[11px]">{rep.notes}</p>
+                      )}
+                      <div className="flex items-center gap-3">
+                        <span className="text-slate-400 text-[11px]">
+                          Fecha Prometida: <span className="font-bold text-slate-700 dark:text-slate-200">{formatDateShort(rep.expected_delivery_date)}</span>
+                        </span>
+                        <div className="w-24 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${rep.status === 'completada' ? 'bg-emerald-500' : 'bg-blue-500'}`}
+                            style={{ width: `${progressPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {rep.status !== 'completada' && remaining > 0 && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1">
+                          <span className="text-[11px] text-slate-500">Cant.:</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={remaining}
+                            value={deliveryQty}
+                            onChange={(e) =>
+                              setPartialDeliveryQtys((prev) => ({
+                                ...prev,
+                                [rep.id]: Math.max(1, Math.min(remaining, parseInt(e.target.value) || 1)),
+                              }))
+                            }
+                            className="w-16 px-2 py-1 text-center font-mono font-bold text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          icon={<CheckCircle className="w-3.5 h-3.5" />}
+                          onClick={() => fulfillSupplierReplacement(rep.id, deliveryQty)}
+                        >
+                          Recibir Reposición
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
               {replacementsOfVisit.length === 0 && (
                 <p className="text-center py-8 text-xs text-slate-400">
                   No hay compromisos de reposición pactados en esta visita.
@@ -1240,7 +1736,7 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
           </div>
         )}
 
-        {/* 7. TAB: CIERRE Y RESUMEN DEL ACTA */}
+        {/* 8. TAB: CIERRE Y RESUMEN DEL ACTA */}
         {activeTab === 'cierre' && (
           <div className="space-y-6">
             <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-4 text-xs">
@@ -1249,48 +1745,107 @@ export const VisitDetailModal: React.FC<VisitDetailModalProps> = ({
                 <span>Resumen de Cierre de Visita & Generación de Acta</span>
               </h4>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-2">
                 <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                  <span className="text-slate-400 block text-[10px] uppercase font-bold">Líneas Aceptadas</span>
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold">Aceptadas</span>
                   <span className="text-base font-extrabold text-emerald-600">
-                    {itemsOfVisit.reduce((acc, i) => acc + i.accepted_qty, 0)} unidades
+                    {itemsOfVisit.reduce((acc, i) => acc + i.accepted_qty, 0)} unid.
                   </span>
                 </div>
 
                 <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                  <span className="text-slate-400 block text-[10px] uppercase font-bold">Dañados / Rechazados</span>
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold">Mal Estado</span>
                   <span className="text-base font-extrabold text-rose-600">
-                    {itemsOfVisit.reduce((acc, i) => acc + i.rejected_qty, 0)} unidades
+                    {incidentsOfVisit.reduce((acc, i) => acc + i.affected_qty, 0)} unid.
                   </span>
                 </div>
 
                 <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                  <span className="text-slate-400 block text-[10px] uppercase font-bold">Retirados por Proveedor</span>
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold">Retirados</span>
                   <span className="text-base font-extrabold text-amber-600">
-                    {returnsOfVisit.reduce((acc, r) => acc + r.items.reduce((s, i) => s + i.quantity, 0), 0)} unidades
+                    {returnsOfVisit.reduce((acc, r) => acc + (r.items || []).reduce((s, i) => s + i.quantity, 0), 0)} unid.
                   </span>
                 </div>
 
                 <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                  <span className="text-slate-400 block text-[10px] uppercase font-bold">Reposiciones Pactadas</span>
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold">Reposiciones</span>
                   <span className="text-base font-extrabold text-blue-600">
-                    {replacementsOfVisit.length} compromisos
+                    {replacementsOfVisit.length} pactada(s)
+                  </span>
+                </div>
+
+                <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/50">
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold">Pago Factura</span>
+                  <span className="text-base font-extrabold font-mono text-emerald-700 dark:text-emerald-400">
+                    ${Number(visit.payment_amount || 0).toFixed(2)}
+                  </span>
+                </div>
+
+                <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-900/50">
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold">Próxima Visita</span>
+                  <span className="text-sm font-extrabold text-blue-700 dark:text-blue-400">
+                    {formatDateShort(editNextVisitDate || visit.next_visit_date)}
                   </span>
                 </div>
               </div>
 
               {visit.status !== 'finalizada' ? (
-                <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-800">
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Observaciones Finales de Cierre de Visita
-                  </label>
-                  <textarea
-                    rows={3}
-                    placeholder="Detalles adicionales, acuerdos de pago o notas para la siguiente visita..."
-                    value={closingNotes}
-                    onChange={(e) => setClosingNotes(e.target.value)}
-                    className="input-field"
-                  />
+                <div className="space-y-4 pt-3 border-t border-slate-200 dark:border-slate-800">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Confirmar Próxima Visita
+                      </label>
+                      <input
+                        type="date"
+                        value={editNextVisitDate}
+                        onChange={(e) => setEditNextVisitDate(e.target.value)}
+                        className="input-field"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Confirmar Pago Factura ($)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={editPaymentAmount}
+                        onChange={(e) => setEditPaymentAmount(e.target.value)}
+                        className="input-field font-mono font-bold text-emerald-700"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Forma de Pago
+                      </label>
+                      <select
+                        value={editPaymentMethod}
+                        onChange={(e) => setEditPaymentMethod(e.target.value as SupplierPaymentMethod)}
+                        className="input-field"
+                      >
+                        <option value="efectivo">Efectivo</option>
+                        <option value="transferencia">Transferencia</option>
+                        <option value="cheque">Cheque</option>
+                        <option value="credito">Crédito</option>
+                        <option value="pendiente">Pendiente</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Observaciones Finales de Cierre de Visita
+                    </label>
+                    <textarea
+                      rows={3}
+                      placeholder="Detalles adicionales, acuerdos de pago o notas para la siguiente visita..."
+                      value={closingNotes}
+                      onChange={(e) => setClosingNotes(e.target.value)}
+                      className="input-field"
+                    />
+                  </div>
 
                   <div className="flex justify-end gap-2">
                     <Button
