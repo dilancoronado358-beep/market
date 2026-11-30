@@ -4,6 +4,7 @@ import { Eye, EyeOff, Mail, Loader2, FileText, ShieldCheck, Scale, CheckCircle2 
 import { Button } from '../../components/common/Button';
 import { Input } from '../../components/common/Input';
 import { Modal } from '../../components/common/Modal';
+import { MARKET_BG_URL } from '../../components/common/WelcomeTransitionOverlay';
 import { toast } from 'sonner';
 
 // Iconos de redes sociales / contacto
@@ -66,6 +67,7 @@ export const Login: React.FC = () => {
     if (!result.success) {
       setErrorMessage(result.error || 'Credenciales inválidas. Verifique su correo o contraseña.');
     } else {
+      window.dispatchEvent(new CustomEvent('app-login-welcome'));
       toast.success('Bienvenido al Sistema de Gestión Comercial');
     }
   };
@@ -90,14 +92,24 @@ export const Login: React.FC = () => {
 
 
   return (
-    <div
-      className="min-h-screen w-full relative flex items-center justify-center p-4 sm:p-10 lg:p-16 bg-cover bg-center bg-no-repeat font-sans"
-      style={{
-        backgroundImage: `url('https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=2000&q=85')`,
-      }}
-    >
-      {/* Capa de oscurecimiento suave para alto contraste y legibilidad */}
-      <div className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/55 to-black/75 backdrop-blur-[1px]" />
+    <div className="min-h-screen w-full relative flex items-center justify-center p-4 sm:p-10 lg:p-16 font-sans overflow-hidden bg-slate-950">
+      {/* Imagen de fondo del supermercado con movimiento cinematográfico Ken Burns */}
+      <div
+        className="absolute inset-0 bg-cover bg-center bg-no-repeat animate-ken-burns"
+        style={{
+          backgroundImage: `url('${MARKET_BG_URL}')`,
+        }}
+      />
+
+      {/* Capa de oscurecimiento elegante y cálida para alto contraste y legibilidad */}
+      <div className="absolute inset-0 bg-gradient-to-r from-slate-950/85 via-slate-950/60 to-slate-950/80 backdrop-blur-[1.5px]" />
+
+      {/* Destellos ambientales sutiles */}
+      <div className="pointer-events-none absolute -top-24 -left-24 w-96 h-96 rounded-full bg-orange-500/20 blur-3xl animate-float-orb" />
+      <div
+        className="pointer-events-none absolute -bottom-28 -right-20 w-[28rem] h-[28rem] rounded-full bg-cyan-500/15 blur-3xl animate-float-orb"
+        style={{ animationDelay: '-5s' }}
+      />
 
       {/* Contenedor Principal de Dos Columnas */}
       <div className="relative z-10 w-full max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-16 items-center">
@@ -105,18 +117,26 @@ export const Login: React.FC = () => {
         {/* Columna Izquierda: Mensaje de Bienvenida y Marca */}
         <div className="lg:col-span-6 space-y-4 sm:space-y-6 text-white text-left">
           {/* Logo Corporativo */}
-          <div className="flex items-center gap-3.5">
-            <img
-              src="https://res.cloudinary.com/jellvthl/image/upload/v1794883973/ENSING_PNG_LOGO.jpg"
-              onError={(e) => {
-                e.currentTarget.onerror = null;
-                e.currentTarget.src = '/pwa-icon-512.png';
-              }}
-              alt="ERP / POS Ecuador"
-              className="w-12 h-12 sm:w-16 sm:h-16 object-cover rounded-2xl shadow-xl ring-2 ring-white/30 bg-white/10 backdrop-blur-md p-0.5 shrink-0"
-            />
+          <div
+            className="flex items-center gap-3.5 animate-hero-reveal"
+            style={{ animationDelay: '60ms' }}
+          >
+            <div className="relative w-12 h-12 sm:w-16 sm:h-16 rounded-2xl overflow-hidden shadow-xl ring-2 ring-white/30 bg-white/10 backdrop-blur-md p-0.5 shrink-0">
+              <img
+                src="https://res.cloudinary.com/jellvthl/image/upload/v1794883973/ENSING_PNG_LOGO.jpg"
+                onError={(e) => {
+                  e.currentTarget.onerror = null;
+                  e.currentTarget.src = '/pwa-icon-512.png';
+                }}
+                alt="ERP / POS Ecuador"
+                className="w-full h-full object-cover rounded-xl"
+              />
+              <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl">
+                <div className="w-1/2 h-full bg-gradient-to-r from-transparent via-white/30 to-transparent animate-sheen" />
+              </div>
+            </div>
             <div>
-              <span className="text-lg sm:text-2xl font-black tracking-tight text-white block">
+              <span className="text-lg sm:text-2xl font-black tracking-tight text-white block drop-shadow">
                 ERP / POS Ecuador
               </span>
               <span className="text-[11px] sm:text-xs uppercase tracking-widest font-semibold text-orange-400">
@@ -126,43 +146,52 @@ export const Login: React.FC = () => {
           </div>
 
           {/* Gran Título Estilo Referencia */}
-          <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black text-white tracking-tight leading-[1.05] drop-shadow-lg">
+          <h1
+            className="text-3xl sm:text-5xl lg:text-6xl font-black text-white tracking-tight leading-[1.05] drop-shadow-lg animate-hero-reveal"
+            style={{ animationDelay: '140ms' }}
+          >
             Bienvenido<br />
             de Nuevo
           </h1>
 
           {/* Párrafo Descriptivo en Español */}
-          <p className="text-sm sm:text-base text-slate-200/90 leading-relaxed max-w-lg font-light drop-shadow">
+          <p
+            className="text-sm sm:text-base text-slate-100/90 leading-relaxed max-w-lg font-light drop-shadow animate-hero-reveal"
+            style={{ animationDelay: '220ms' }}
+          >
             Plataforma integral de gestión comercial, control de inventario en tiempo real, punto de venta y facturación electrónica autorizada por el SRI de Ecuador.
           </p>
 
-          {/* Iconos de Redes / Contacto (Exactamente como en la referencia) */}
-          <div className="flex items-center gap-3 pt-3">
+          {/* Iconos de Redes / Contacto */}
+          <div
+            className="flex items-center gap-3 pt-3 animate-hero-reveal"
+            style={{ animationDelay: '300ms' }}
+          >
             <a
               href="#facebook"
               aria-label="Facebook"
-              className="w-10 h-10 rounded-full bg-white/20 hover:bg-white/35 text-white flex items-center justify-center transition-all backdrop-blur-sm shadow-md"
+              className="w-10 h-10 rounded-full bg-white/20 hover:bg-white/35 hover:-translate-y-0.5 text-white flex items-center justify-center transition-all backdrop-blur-sm shadow-md"
             >
               <FacebookIcon />
             </a>
             <a
               href="#twitter"
               aria-label="Twitter / X"
-              className="w-10 h-10 rounded-full bg-white/20 hover:bg-white/35 text-white flex items-center justify-center transition-all backdrop-blur-sm shadow-md"
+              className="w-10 h-10 rounded-full bg-white/20 hover:bg-white/35 hover:-translate-y-0.5 text-white flex items-center justify-center transition-all backdrop-blur-sm shadow-md"
             >
               <TwitterIcon />
             </a>
             <a
               href="#instagram"
               aria-label="Instagram"
-              className="w-10 h-10 rounded-full bg-white/20 hover:bg-white/35 text-white flex items-center justify-center transition-all backdrop-blur-sm shadow-md"
+              className="w-10 h-10 rounded-full bg-white/20 hover:bg-white/35 hover:-translate-y-0.5 text-white flex items-center justify-center transition-all backdrop-blur-sm shadow-md"
             >
               <InstagramIcon />
             </a>
             <a
               href="#youtube"
               aria-label="YouTube"
-              className="w-10 h-10 rounded-full bg-white/20 hover:bg-white/35 text-white flex items-center justify-center transition-all backdrop-blur-sm shadow-md"
+              className="w-10 h-10 rounded-full bg-white/20 hover:bg-white/35 hover:-translate-y-0.5 text-white flex items-center justify-center transition-all backdrop-blur-sm shadow-md"
             >
               <YoutubeIcon />
             </a>
@@ -170,9 +199,12 @@ export const Login: React.FC = () => {
         </div>
 
         {/* Columna Derecha: Formulario de Inicio de Sesión */}
-        <div className="lg:col-span-6 w-full max-w-md mx-auto lg:ml-auto">
-          <div className="space-y-6">
-            <h2 className="text-4xl font-extrabold text-white tracking-tight drop-shadow-md">
+        <div
+          className="lg:col-span-6 w-full max-w-md mx-auto lg:ml-auto animate-hero-reveal"
+          style={{ animationDelay: '180ms' }}
+        >
+          <div className="space-y-6 p-6 sm:p-8 rounded-2xl bg-slate-950/45 backdrop-blur-md border border-white/15 shadow-[0_24px_64px_rgba(0,0,0,0.45)]">
+            <h2 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight drop-shadow-md">
               Iniciar Sesión
             </h2>
 
@@ -241,19 +273,24 @@ export const Login: React.FC = () => {
                 </label>
               </div>
 
-              {/* Botón de Inicio de Sesión Naranja como en la Referencia */}
+              {/* Botón de Inicio de Sesión Naranja con destello estético */}
               <button
                 type="submit"
                 disabled={isLoading}
-                className="px-8 py-3 rounded-md bg-[#e05626] hover:bg-[#c94519] active:scale-[0.99] text-white font-bold text-sm tracking-wide shadow-lg shadow-orange-950/40 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                className="group relative overflow-hidden px-8 py-3 rounded-lg bg-gradient-to-r from-[#e05626] to-[#ea6830] hover:from-[#cf4a1c] hover:to-[#e05626] active:scale-[0.99] text-white font-bold text-sm tracking-wide shadow-lg shadow-orange-950/50 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
               >
-                {isLoading ? (
-                  <span className="flex items-center gap-2">
-                    <Loader2 className="w-4 h-4 animate-spin" /> Verificando...
-                  </span>
-                ) : (
-                  'Iniciar Sesión Ahora'
-                )}
+                <span className="pointer-events-none absolute inset-0 overflow-hidden rounded-lg opacity-0 group-hover:opacity-100 transition-opacity">
+                  <span className="block w-1/2 h-full bg-gradient-to-r from-transparent via-white/30 to-transparent animate-sheen" />
+                </span>
+                <span className="relative z-10 flex items-center gap-2">
+                  {isLoading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" /> Verificando...
+                    </>
+                  ) : (
+                    'Iniciar Sesión Ahora'
+                  )}
+                </span>
               </button>
 
               {/* Enlace de Olvido de Contraseña */}

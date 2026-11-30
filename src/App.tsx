@@ -1,7 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { StoreProvider } from './context/StoreContext';
+import { StoreProvider, useStore } from './context/StoreContext';
 import { AppShell } from './components/layout/AppShell';
 import { Login } from './pages/auth/Login';
 import { Dashboard } from './pages/dashboard/Dashboard';
@@ -22,31 +22,29 @@ import { AutomationsList } from './pages/automations/AutomationsList';
 import { AuditTrail } from './pages/audit/AuditTrail';
 import { UsersManagement } from './pages/users/UsersManagement';
 import { SystemSettings } from './pages/settings/SystemSettings';
-import { PermissionKey } from './types/auth';
+import { PermissionKey, ROLE_LABELS } from './types/auth';
 import { DEFAULT_LOGO_URL } from './lib/databaseState';
 import { PwaInstallPrompt } from './components/common/PwaInstallPrompt';
+import { AppSplashScreen, WelcomeTransitionOverlay } from './components/common/WelcomeTransitionOverlay';
 import { Toaster } from 'sonner';
-import { ShieldAlert, Loader2 } from 'lucide-react';
+import { ShieldAlert } from 'lucide-react';
 
 const LoadingScreen: React.FC<{ message?: string }> = ({
   message = 'Cargando entorno seguro de ERP / POS Ecuador...',
-}) => (
-  <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center text-white gap-4 px-4">
-    <img
-      src={DEFAULT_LOGO_URL}
-      onError={(e) => {
-        e.currentTarget.onerror = null;
-        e.currentTarget.src = '/pwa-icon-512.png';
-      }}
-      alt="Logo Insignia ERP / POS Ecuador"
-      className="w-24 h-24 object-contain rounded-2xl shadow-2xl ring-2 ring-white/20 bg-slate-800/80 p-2 mb-2 animate-pulse"
+}) => <AppSplashScreen message={message} logoUrl={DEFAULT_LOGO_URL} />;
+
+const AppWelcomeGate: React.FC = () => {
+  const { user, isAuthenticated } = useAuth();
+  const { settings } = useStore();
+  return (
+    <WelcomeTransitionOverlay
+      isAuthenticated={isAuthenticated}
+      userName={user?.full_name}
+      userRoleLabel={user?.role ? ROLE_LABELS[user.role] : undefined}
+      logoUrl={settings?.logo_url || DEFAULT_LOGO_URL}
     />
-    <Loader2 className="w-7 h-7 animate-spin text-brand-500" />
-    <p className="text-xs font-semibold tracking-wider uppercase text-slate-400 text-center">
-      {message}
-    </p>
-  </div>
-);
+  );
+};
 
 interface ProtectedRouteProps {
   permission?: PermissionKey;
@@ -99,7 +97,7 @@ const LayoutWrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
   return (
     <AppShell currentRoute={currentRoute} onNavigate={(route) => navigate('/' + route)}>
-      {children}
+      <div className="animate-workspace-reveal">{children}</div>
     </AppShell>
   );
 };
@@ -300,6 +298,7 @@ export function App() {
       <AuthProvider>
         <StoreProvider>
           <AppRoutes />
+          <AppWelcomeGate />
           <PwaInstallPrompt />
           <Toaster position="top-right" richColors />
         </StoreProvider>

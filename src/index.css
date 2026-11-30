@@ -111,3 +111,165 @@
   }
 }
 
+/* Animaciones cinematográficas de inicio de sesión e ingreso al sistema */
+@keyframes kenBurns {
+  0% {
+    transform: scale(1.02) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.1) translate3d(-1.5%, -1%, 0);
+  }
+  100% {
+    transform: scale(1.02) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes heroReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(22px) scale(0.985);
+    filter: blur(5px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes floatOrb {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(18px, -16px, 0) scale(1.08);
+    opacity: 0.7;
+  }
+}
+
+@keyframes logoMedallionPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.72) translateY(14px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.05) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes ringOrbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ringOrbitReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes sheenSweep {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-22deg);
+  }
+}
+
+@keyframes welcomeProgressFill {
+  0% {
+    width: 0%;
+  }
+  35% {
+    width: 48%;
+  }
+  75% {
+    width: 84%;
+  }
+  100% {
+    width: 100%;
+  }
+}
+
+@keyframes workspaceReveal {
+  0% {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-ken-burns {
+  animation: kenBurns 26s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-hero-reveal {
+  opacity: 0;
+  animation: heroReveal 0.75s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-float-orb {
+  animation: floatOrb 11s ease-in-out infinite;
+}
+
+.animate-logo-pop {
+  animation: logoMedallionPop 0.75s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-ring-orbit {
+  animation: ringOrbit 9s linear infinite;
+}
+
+.animate-ring-orbit-reverse {
+  animation: ringOrbitReverse 14s linear infinite;
+}
+
+.animate-sheen {
+  animation: sheenSweep 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.animate-welcome-progress {
+  animation: welcomeProgressFill 1.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-workspace-reveal {
+  animation: workspaceReveal 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ken-burns,
+  .animate-float-orb,
+  .animate-ring-orbit,
+  .animate-ring-orbit-reverse,
+  .animate-sheen {
+    animation: none !important;
+  }
+  .animate-hero-reveal,
+  .animate-logo-pop,
+  .animate-workspace-reveal {
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+    animation: none !important;
+  }
+}
+
+
