@@ -99,6 +99,7 @@ export interface Store {
   email: string;
   establishment_code: string;
   emission_point_code: string;
+  logo_url?: string;
   is_active: boolean;
   created_at: string;
 }
@@ -109,6 +110,7 @@ export interface UserProfile {
   full_name: string;
   role: UserRole;
   store_id?: string;
+  store_name?: string;
   is_active: boolean;
   phone?: string;
   last_access?: string;
@@ -126,6 +128,7 @@ export interface ProductCategory {
 
 export interface Supplier {
   id: string;
+  store_id?: string;
   ruc: string;
   business_name: string;
   trade_name?: string;
@@ -142,6 +145,7 @@ export interface Supplier {
 
 export interface Product {
   id: string;
+  store_id?: string;
   internal_code: string;
   sku?: string;
   barcode?: string;
@@ -182,6 +186,7 @@ export type SupplierPaymentStatus = 'pagado' | 'parcial' | 'pendiente';
 
 export interface SupplierVisit {
   id: string;
+  store_id?: string;
   visit_number: string;
   supplier_id: string;
   sales_rep_name: string;
@@ -210,6 +215,7 @@ export interface SupplierVisit {
 
 export interface SupplierVisitItem {
   id: string;
+  store_id?: string;
   visit_id: string;
   product_id: string;
   product_name?: string;
@@ -230,6 +236,7 @@ export interface SupplierVisitItem {
 
 export interface SupplierIncident {
   id: string;
+  store_id?: string;
   incident_number: string;
   visit_id?: string;
   supplier_id: string;
@@ -251,6 +258,7 @@ export interface SupplierIncident {
 
 export interface SupplierReturn {
   id: string;
+  store_id?: string;
   return_number: string;
   visit_id?: string;
   supplier_id: string;
@@ -280,6 +288,7 @@ export interface SupplierReturnItem {
 
 export interface SupplierExchange {
   id: string;
+  store_id?: string;
   exchange_number: string;
   visit_id?: string;
   supplier_id: string;
@@ -310,6 +319,7 @@ export interface SupplierExchangeItem {
 
 export interface SupplierReplacement {
   id: string;
+  store_id?: string;
   replacement_number: string;
   origin_visit_id?: string;
   origin_incident_id?: string;
@@ -330,6 +340,7 @@ export interface SupplierReplacement {
 
 export interface InventoryMovement {
   id: string;
+  store_id?: string;
   movement_number: string;
   product_id: string;
   product_name?: string;
@@ -357,6 +368,7 @@ export interface InventoryMovement {
 
 export interface Customer {
   id: string;
+  store_id?: string;
   identification_type: 'cedula' | 'ruc' | 'pasaporte' | 'consumidor_final';
   identification_number: string;
   full_name: string;
@@ -371,6 +383,7 @@ export interface Customer {
 
 export interface CashSession {
   id: string;
+  store_id?: string;
   session_number: string;
   cash_register_id: string;
   user_id: string;
@@ -395,6 +408,7 @@ export interface CashSession {
 
 export interface CashMovement {
   id: string;
+  store_id?: string;
   session_id: string;
   movement_type: 'ingreso' | 'egreso' | 'retiro_parcial';
   amount: number;
@@ -406,6 +420,7 @@ export interface CashMovement {
 
 export interface Sale {
   id: string;
+  store_id?: string;
   sale_number: string;
   session_id?: string;
   customer_id: string;
@@ -431,6 +446,7 @@ export interface Sale {
 
 export interface SaleItem {
   id: string;
+  store_id?: string;
   sale_id: string;
   product_id: string;
   product_name: string;
@@ -449,6 +465,7 @@ export interface SaleItem {
 
 export interface ElectronicDocument {
   id: string;
+  store_id?: string;
   doc_type: SriDocType;
   environment: '1' | '2';
   emission_type: '1';
@@ -474,6 +491,7 @@ export interface ElectronicDocument {
 
 export interface InternalDocument {
   id: string;
+  store_id?: string;
   doc_number: string;
   doc_type: 'comprobante_venta_interno' | 'nota_entrega' | 'acta_devolucion' | 'control_inventario';
   reference_id?: string;
@@ -487,6 +505,7 @@ export interface InternalDocument {
 
 export interface PurchaseOrder {
   id: string;
+  store_id?: string;
   order_number: string;
   supplier_id: string;
   supplier_name?: string;
@@ -517,6 +536,7 @@ export interface PurchaseOrderItem {
 
 export interface EmailQueueItem {
   id: string;
+  store_id?: string;
   recipient: string;
   subject: string;
   body_html: string;
@@ -545,6 +565,7 @@ export interface AutomationRule {
 
 export interface Notification {
   id: string;
+  store_id?: string;
   user_id?: string;
   title: string;
   message: string;
@@ -556,6 +577,7 @@ export interface Notification {
 
 export interface AuditLog {
   id: string;
+  store_id?: string;
   user_id?: string;
   user_name?: string;
   action: string;
@@ -569,6 +591,8 @@ export interface AuditLog {
 }
 
 export interface SystemSettings {
+  id?: string;
+  store_id?: string;
   store_name: string;
   trade_name: string;
   ruc: string;

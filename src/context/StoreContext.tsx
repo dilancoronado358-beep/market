@@ -4,13 +4,47 @@
 // ==============================================================================
 
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { db, DatabaseSnapshot } from '../lib/databaseState';
+import { db, DatabaseSnapshot, DEFAULT_STORE_ID } from '../lib/databaseState';
+import { Store, UserProfile } from '../types/database';
 import { useAuth } from './AuthContext';
 import { toast } from 'sonner';
 
 interface StoreContextType extends DatabaseSnapshot {
   isStoreLoading: boolean;
+  activeStore: Store | undefined;
   refresh: () => Promise<void>;
+  setActiveStore: (storeId: string) => void;
+  createStore: (
+    storeData: {
+      name: string;
+      trade_name?: string;
+      ruc: string;
+      address?: string;
+      phone?: string;
+      email?: string;
+      establishment_code?: string;
+      emission_point_code?: string;
+      logo_url?: string;
+    },
+    options?: {
+      switchToNew?: boolean;
+      initialAdmin?: { full_name: string; email: string; password: string; phone?: string };
+    }
+  ) => Promise<{ store: Store; adminUser?: UserProfile; adminError?: string }>;
+  resetStoreData: (options?: {
+    targetStoreId?: string;
+    newStoreName?: string;
+    newTradeName?: string;
+    newRuc?: string;
+    newAddress?: string;
+    newPhone?: string;
+    newEmail?: string;
+  }) => Promise<{ clearedCount: number }>;
+  deleteStore: (
+    storeId: string,
+    options?: { deleteAssignedUsers?: boolean }
+  ) => Promise<{ deletedUsersCount: number }>;
+  updateProfileStore: (userId: string, storeId: string) => Promise<boolean>;
   // Métodos de negocio asíncronos con persistencia directa en Supabase
   createProduct: (data: any, initialStock: number) => Promise<any>;
   updateProduct: (id: string, updates: any, reason: string) => Promise<any>;
@@ -52,7 +86,18 @@ const StoreContext = createContext<StoreContextType | undefined>(undefined);
 export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [snapshot, setSnapshot] = useState<DatabaseSnapshot>(db.getSnapshot());
   const [isStoreLoading, setIsStoreLoading] = useState<boolean>(!db.isInitialized);
-  const { user } = useAuth();
+  const { user, isMasterAdmin } = useAuth();
+
+  // Garantizar aislamiento estricto de organización para usuarios asignados a una tienda específica
+  useEffect(() => {
+    if (user && !isMasterAdmin) {
+      const assignedStore = user.store_id || DEFAULT_STORE_ID;
+      if (db.getActiveStoreId() !== assignedStore) {
+        db.setActiveStore(assignedStore);
+        setSnapshot(db.getSnapshot());
+      }
+    }
+  }, [user, isMasterAdmin]);
 
   useEffect(() => {
     let isMounted = true;
@@ -103,13 +148,98 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const currentUserId = user?.id || 'usr-system';
   const currentUserName = user?.full_name || 'Sistema';
+  const activeStore = snapshot.stores.find((s) => s.id === snapshot.activeStoreId) || snapshot.stores[0];
 
   return (
     <StoreContext.Provider
       value={{
         ...snapshot,
         isStoreLoading,
+        activeStore,
         refresh,
+        setActiveStore: (storeId: string) => {
+          if (user && !isMasterAdmin && storeId !== (user.store_id || DEFAULT_STORE_ID)) {
+            toast.error('Su usuario solo tiene acceso a su organización asignada.');
+            return;
+          }
+          db.setActiveStore(storeId);
+          setSnapshot(db.getSnapshot());
+          const target = db.getStoreById(storeId);
+          if (target) {
+            toast.info(`Entorno cambiado a: ${target.name}`);
+          }
+        },
+        createStore: async (storeData, options) => {
+          if (!isMasterAdmin) {
+            const msg = 'Solo la organización principal Matriz (MATRIZ-001) puede crear nuevas organizaciones.';
+            toast.error(msg);
+            throw new Error(msg);
+          }
+          try {
+            const res = await db.createStore(storeData, currentUserId, currentUserName, options);
+            setSnapshot(db.getSnapshot());
+            if (res.adminError) {
+              toast.warning(`Tienda "${res.store.name}" creada en 0, pero el usuario inicial dio aviso: ${res.adminError}`);
+            } else {
+              toast.success(
+                `Nueva tienda "${res.store.name}" creada en 0.${res.adminUser ? ` Usuario ${res.adminUser.email} listo.` : ''}`
+              );
+            }
+            return res;
+          } catch (e: any) {
+            toast.error(e.message || 'Error al crear nueva tienda');
+            throw e;
+          }
+        },
+        resetStoreData: async (options) => {
+          if (!isMasterAdmin) {
+            const msg = 'Solo la organización principal Matriz (MATRIZ-001) tiene permiso para reiniciar una tienda en 0.';
+            toast.error(msg);
+            throw new Error(msg);
+          }
+          try {
+            const targetId = options?.targetStoreId || snapshot.activeStoreId;
+            const res = await db.resetStoreData(targetId, options, currentUserId, currentUserName);
+            setSnapshot(db.getSnapshot());
+            toast.success('Nueva tienda iniciada: todos los datos operativos fueron eliminados y el sistema quedó en 0.');
+            return res;
+          } catch (e: any) {
+            toast.error(e.message || 'Error al reiniciar tienda en 0');
+            throw e;
+          }
+        },
+        deleteStore: async (storeId: string, options?: { deleteAssignedUsers?: boolean }) => {
+          if (!isMasterAdmin) {
+            const msg = 'Solo la organización principal Matriz (MATRIZ-001) puede eliminar organizaciones.';
+            toast.error(msg);
+            throw new Error(msg);
+          }
+          try {
+            const targetName = db.getStoreById(storeId)?.name || 'Organización';
+            const res = await db.deleteStore(storeId, options, currentUserId, currentUserName);
+            setSnapshot(db.getSnapshot());
+            toast.success(
+              `Organización "${targetName}" eliminada permanentemente.${
+                res.deletedUsersCount > 0 ? ` (${res.deletedUsersCount} usuario${res.deletedUsersCount === 1 ? '' : 's'} removido${res.deletedUsersCount === 1 ? '' : 's'}).` : ''
+              }`
+            );
+            return res;
+          } catch (e: any) {
+            toast.error(e.message || 'Error al eliminar la organización');
+            throw e;
+          }
+        },
+        updateProfileStore: async (userId: string, storeId: string) => {
+          try {
+            const ok = await db.updateProfileStore(userId, storeId, { id: currentUserId, name: currentUserName });
+            setSnapshot(db.getSnapshot());
+            if (ok) toast.success('Organización del usuario actualizada correctamente.');
+            return ok;
+          } catch (e: any) {
+            toast.error(e.message || 'Error al reasignar organización');
+            throw e;
+          }
+        },
         createProduct: async (data, initialStock) => {
           try {
             const prod = await db.createProduct(data, initialStock, currentUserId, currentUserName);

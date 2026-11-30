@@ -6,7 +6,9 @@ import { StoreProvider } from '../context/StoreContext';
 import { PointOfSale } from '../pages/pos/PointOfSale';
 import { VisitsList } from '../pages/visits/VisitsList';
 import { CashRegister } from '../pages/cash/CashRegister';
-import { db } from '../lib/databaseState';
+import { SystemSettings } from '../pages/settings/SystemSettings';
+import { UsersManagement } from '../pages/users/UsersManagement';
+import { db, DEFAULT_STORE_ID, isMasterAdmin } from '../lib/databaseState';
 
 const renderWithProviders = (ui: React.ReactElement) =>
   render(
@@ -236,6 +238,172 @@ describe('Pruebas E2E de Interfaz: Visitas de Proveedores y Buscador de Cliente 
       internalData.cashSessions = prevSessions;
       internalData.cashMovements = prevMovements;
       internalData.sales = prevSales;
+    }
+  });
+
+  it('Multi-Organización y Nueva Tienda: aísla totalmente otra tienda en 0 y el botón Nueva Tienda borra todos los datos de la tienda actual', async () => {
+    db.setActiveStore(DEFAULT_STORE_ID);
+    db.seedTestData();
+
+    // Asegurar que la tienda matriz tiene datos (producto + venta + turno)
+    const matrizBefore = db.getSnapshot();
+    expect(matrizBefore.products.length).toBeGreaterThan(0);
+    expect(matrizBefore.suppliers.length).toBeGreaterThan(0);
+
+    // 1. Crear una nueva organización aislada en 0 con su propio usuario administrador
+    const { store: tiendaNorte, adminUser: adminNorte } = await db.createStore(
+      {
+        name: 'Market Sucursal Norte',
+        ruc: '1790098765001',
+        address: 'Av. Norte 123',
+      },
+      'd0000000-0000-0000-0000-000000000001',
+      'Administrador Principal',
+      {
+        switchToNew: false,
+        initialAdmin: {
+          full_name: 'Carlos Norte',
+          email: `admin.norte.${Date.now()}@market.ec`,
+          password: 'password123',
+        },
+      }
+    );
+
+    expect(tiendaNorte.id).toBeTruthy();
+    expect(adminNorte).toBeTruthy();
+    expect(adminNorte?.store_id).toBe(tiendaNorte.id);
+    expect(isMasterAdmin(adminNorte)).toBe(false);
+
+    // 2. Cambiar a "Market Sucursal Norte" y confirmar que está 100% EN 0 y NO ve nada de la tienda Matriz
+    db.setActiveStore(tiendaNorte.id);
+    const norteZeroSnap = db.getSnapshot();
+    expect(norteZeroSnap.products.length).toBe(0);
+    expect(norteZeroSnap.sales.length).toBe(0);
+    expect(norteZeroSnap.suppliers.length).toBe(0);
+    expect(norteZeroSnap.visits.length).toBe(0);
+    expect(norteZeroSnap.cashSessions.length).toBe(0);
+    expect(norteZeroSnap.movements.length).toBe(0);
+    expect(norteZeroSnap.customers.length).toBe(1);
+    expect(norteZeroSnap.customers[0].identification_type).toBe('consumidor_final');
+
+    // 3. Crear un producto y abrir turno dentro de "Market Sucursal Norte"
+    await db.createProduct(
+      {
+        internal_code: 'NRT-001',
+        name: 'Agua Mineral Norte 500ml',
+        unit_of_measure: 'unidad',
+        unit_purchase: 'unidad',
+        unit_conversion_ratio: 1,
+        cost_price: 0.3,
+        avg_cost: 0.3,
+        sale_price: 0.6,
+        iva_rate: 0,
+        min_stock: 5,
+        max_stock: 100,
+        is_active: true,
+      },
+      15,
+      adminNorte!.id,
+      adminNorte!.full_name
+    );
+    db.openCashSession('CAJA-01', 30, 'Apertura Norte', adminNorte!.id, adminNorte!.full_name);
+
+    const norteWithData = db.getSnapshot();
+    expect(norteWithData.products.length).toBe(1);
+    expect(norteWithData.cashSessions.length).toBe(1);
+
+    // 4. Volver a Tienda Matriz y confirmar que NO ve el producto ni el turno de Sucursal Norte
+    db.setActiveStore(DEFAULT_STORE_ID);
+    const matrizAfterNorte = db.getSnapshot();
+    expect(matrizAfterNorte.products.some((p) => p.name === 'Agua Mineral Norte 500ml')).toBe(false);
+    expect(matrizAfterNorte.products.length).toBeGreaterThan(0);
+
+    // 5. Probar el botón "Nueva Tienda" en la UI de Configuración sobre "Market Sucursal Norte" para reiniciar a 0
+    const masterAdmin = db.getSnapshot().profiles.find((p) => p.role === 'administrador' && isMasterAdmin(p))!;
+    localStorage.setItem('erp_pos_ecuador_session', JSON.stringify(masterAdmin));
+    try {
+      db.setActiveStore(tiendaNorte.id);
+      const { unmount } = renderWithProviders(<SystemSettings />);
+
+      // El botón "Nueva Tienda" está visible en Configuración para el administrador
+      const nuevaTiendaButtons = await screen.findAllByRole('button', { name: /Nueva Tienda/i });
+      expect(nuevaTiendaButtons.length).toBeGreaterThanOrEqual(1);
+      fireEvent.click(nuevaTiendaButtons[0]);
+
+      // Confirmar el reinicio en 0 escribiendo NUEVA TIENDA
+      const confirmInput = await screen.findByPlaceholderText('NUEVA TIENDA');
+      fireEvent.change(confirmInput, { target: { value: 'NUEVA TIENDA' } });
+      const resetConfirmBtn = screen.getByRole('button', { name: /Borrar Todo y Dejar en 0/i });
+      fireEvent.click(resetConfirmBtn);
+
+      await waitFor(() => {
+        const snapAfterReset = db.getSnapshot();
+        expect(snapAfterReset.products.length).toBe(0);
+        expect(snapAfterReset.cashSessions.length).toBe(0);
+        expect(snapAfterReset.sales.length).toBe(0);
+        expect(snapAfterReset.movements.length).toBe(0);
+        expect(snapAfterReset.customers.length).toBe(1);
+      });
+      unmount();
+
+      // 6. Confirmar que al reiniciar Sucursal Norte a 0, Tienda Matriz NO perdió sus datos!
+      db.setActiveStore(DEFAULT_STORE_ID);
+      const matrizIntact = db.getSnapshot();
+      expect(matrizIntact.products.length).toBeGreaterThan(0);
+      expect(matrizIntact.suppliers.length).toBeGreaterThan(0);
+
+      // 7. Verificar que UsersManagement (como Master Admin) muestra columna Organización / Tienda y opción de crear nueva organización inline
+      const { unmount: unmountMasterUsers } = renderWithProviders(<UsersManagement />);
+      expect(await screen.findByText(/Usuarios, Roles & Organizaciones/i)).toBeTruthy();
+      expect(screen.getByText('Organización / Tienda')).toBeTruthy();
+      expect(screen.getByText('Carlos Norte')).toBeTruthy();
+      unmountMasterUsers();
+
+      // 8. Verificar aislamiento estricto cuando inicia sesión el Admin de "Market Sucursal Norte":
+      //    - En Usuarios: SOLO ve usuarios de Sucursal Norte y NO ve usuarios de Tienda Matriz
+      //    - En Configuración: NO ve "Nueva Tienda", NO ve "Crear Otra Organización", ni lista de organizaciones!
+      localStorage.setItem('erp_pos_ecuador_session', JSON.stringify(adminNorte));
+      const { unmount: unmountNorteUsers } = renderWithProviders(<UsersManagement />);
+      expect(await screen.findByText('Carlos Norte')).toBeTruthy();
+      await waitFor(() => {
+        expect(screen.queryByText('Administrador Principal')).toBeNull();
+      });
+      unmountNorteUsers();
+
+      const { unmount: unmountNorteSettings } = renderWithProviders(<SystemSettings />);
+      expect(await screen.findByText(/Configuración General de la Tienda/i)).toBeTruthy();
+      await waitFor(() => {
+        expect(screen.queryByRole('button', { name: /Nueva Tienda/i })).toBeNull();
+        expect(screen.queryByRole('button', { name: /Crear Otra Organización/i })).toBeNull();
+        expect(screen.queryByText(/Organizaciones \/ Tiendas Activas/i)).toBeNull();
+      });
+      unmountNorteSettings();
+
+      // 9. Volver como Administrador Maestro de MATRIZ-001 y eliminar "Market Sucursal Norte" desde Configuración
+      localStorage.setItem('erp_pos_ecuador_session', JSON.stringify(masterAdmin));
+      db.setActiveStore(DEFAULT_STORE_ID);
+      const { unmount: unmountDeleteOrg } = renderWithProviders(<SystemSettings />);
+      expect(await screen.findByText('Market Sucursal Norte')).toBeTruthy();
+
+      const deleteOrgBtn = screen.getByTitle(/Eliminar organización "Market Sucursal Norte"/i);
+      fireEvent.click(deleteOrgBtn);
+
+      const confirmDeleteOrgBtn = await screen.findByRole('button', { name: /Sí, Eliminar Organización/i });
+      fireEvent.click(confirmDeleteOrgBtn);
+
+      await waitFor(() => {
+        const snapAfterDelete = db.getSnapshot();
+        expect(snapAfterDelete.stores.some((s) => s.id === tiendaNorte.id)).toBe(false);
+        expect(snapAfterDelete.profiles.some((p) => p.id === adminNorte!.id)).toBe(false);
+        expect(snapAfterDelete.stores.some((s) => s.id === DEFAULT_STORE_ID)).toBe(true);
+      });
+      unmountDeleteOrg();
+
+      // 10. Verificar que la organización principal MATRIZ-001 está protegida contra eliminación
+      await expect(db.deleteStore(DEFAULT_STORE_ID)).rejects.toThrow(/Matriz/i);
+    } finally {
+      localStorage.removeItem('erp_pos_ecuador_session');
+      db.setActiveStore(DEFAULT_STORE_ID);
     }
   });
 });

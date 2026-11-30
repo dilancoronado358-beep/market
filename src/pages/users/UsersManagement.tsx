@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useStore } from '../../context/StoreContext';
 import { useAuth } from '../../context/AuthContext';
 import { UserProfile, UserRole } from '../../types/database';
@@ -8,24 +8,74 @@ import { Button } from '../../components/common/Button';
 import { Badge } from '../../components/common/Badge';
 import { Modal } from '../../components/common/Modal';
 import { Input } from '../../components/common/Input';
-import { UserCog, Plus, ShieldCheck, UserX, UserCheck, KeyRound, Eye, EyeOff, Trash2, AlertTriangle } from 'lucide-react';
+import {
+  Plus,
+  UserX,
+  UserCheck,
+  Eye,
+  EyeOff,
+  Trash2,
+  AlertTriangle,
+  Building2,
+  Store as StoreIcon,
+  ShieldCheck,
+} from 'lucide-react';
 import { toast } from 'sonner';
-import { db } from '../../lib/databaseState';
+import { db, DEFAULT_STORE_ID } from '../../lib/databaseState';
 
 export const UsersManagement: React.FC = () => {
-  const { profiles, deleteProfile } = useStore();
-  const { user, hasPermission } = useAuth();
+  const { profiles, stores, activeStoreId, deleteProfile, createStore } = useStore();
+  const { user, hasPermission, isMasterAdmin } = useAuth();
 
   const [isNewUserModalOpen, setIsNewUserModalOpen] = useState(false);
   const [userToDelete, setUserToDelete] = useState<UserProfile | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  // Filtro de organización para Administrador Maestro
+  const [storeFilter, setStoreFilter] = useState<string>('todas');
+
+  // Formulario de Nuevo Usuario
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<UserRole>('cajero');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('demo123456');
   const [showPassword, setShowPassword] = useState(false);
+  const [selectedStoreId, setSelectedStoreId] = useState<string>(
+    user?.store_id || activeStoreId || DEFAULT_STORE_ID
+  );
+
+  // Creación rápida de nueva organización (en 0) desde el mismo modal de usuario
+  const [createNewOrgInline, setCreateNewOrgInline] = useState(false);
+  const [newOrgName, setNewOrgName] = useState('');
+  const [newOrgRuc, setNewOrgRuc] = useState('');
+  const [newOrgAddress, setNewOrgAddress] = useState('Ecuador');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const userStoreId = user?.store_id || DEFAULT_STORE_ID;
+
+  // Aislamiento estricto: un administrador de otra tienda SOLO ve los usuarios de su propia tienda
+  const visibleProfiles = useMemo(() => {
+    if (!isMasterAdmin) {
+      return profiles.filter((p) => (p.store_id || DEFAULT_STORE_ID) === userStoreId);
+    }
+    if (storeFilter === 'todas') return profiles;
+    return profiles.filter((p) => (p.store_id || DEFAULT_STORE_ID) === storeFilter);
+  }, [profiles, isMasterAdmin, userStoreId, storeFilter]);
+
+  const openCreateModal = () => {
+    setFullName('');
+    setEmail('');
+    setRole('cajero');
+    setPhone('');
+    setPassword('demo123456');
+    setCreateNewOrgInline(false);
+    setNewOrgName('');
+    setNewOrgRuc('');
+    setNewOrgAddress('Ecuador');
+    setSelectedStoreId(isMasterAdmin ? activeStoreId || DEFAULT_STORE_ID : userStoreId);
+    setIsNewUserModalOpen(true);
+  };
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,28 +88,57 @@ export const UsersManagement: React.FC = () => {
       return;
     }
 
-    setIsSubmitting(true);
-    const result = await db.createProfile({
-      full_name: fullName.trim(),
-      email: email.trim(),
-      role,
-      phone: phone.trim(),
-      password,
-    });
-    setIsSubmitting(false);
+    let targetStoreId = isMasterAdmin ? selectedStoreId || DEFAULT_STORE_ID : userStoreId;
 
-    if (!result.success) {
-      toast.error(result.error || 'Error al crear usuario.');
-      return;
+    if (isMasterAdmin && createNewOrgInline) {
+      if (!newOrgName.trim()) {
+        toast.error('Indica el nombre de la nueva tienda / organización');
+        return;
+      }
+      if (!newOrgRuc.trim()) {
+        toast.error('Indica el RUC de la nueva organización');
+        return;
+      }
     }
 
-    toast.success(`Usuario "${fullName}" creado exitosamente con rol ${ROLE_LABELS[role]}.`);
-    setIsNewUserModalOpen(false);
-    // Reset
-    setFullName('');
-    setEmail('');
-    setPhone('');
-    setPassword('demo123456');
+    setIsSubmitting(true);
+    try {
+      if (isMasterAdmin && createNewOrgInline) {
+        const created = await createStore(
+          {
+            name: newOrgName.trim(),
+            trade_name: newOrgName.trim().toUpperCase(),
+            ruc: newOrgRuc.trim(),
+            address: newOrgAddress.trim() || 'Ecuador',
+            email: email.trim(),
+          },
+          { switchToNew: false }
+        );
+        targetStoreId = created.store.id;
+      }
+
+      const result = await db.createProfile({
+        full_name: fullName.trim(),
+        email: email.trim(),
+        role,
+        phone: phone.trim(),
+        password,
+        store_id: targetStoreId,
+      });
+
+      if (!result.success) {
+        toast.error(result.error || 'Error al crear usuario.');
+        return;
+      }
+
+      const targetStore = db.getStoreById(targetStoreId);
+      toast.success(
+        `Usuario "${fullName.trim()}" creado con rol ${ROLE_LABELS[role]} en "${targetStore?.name || 'Organización'}".`
+      );
+      setIsNewUserModalOpen(false);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const toggleUserStatus = async (targetUser: UserProfile) => {
@@ -91,6 +170,30 @@ export const UsersManagement: React.FC = () => {
           </span>
         </div>
       ),
+    },
+    {
+      key: 'store_name',
+      header: 'Organización / Tienda',
+      sortable: true,
+      render: (u) => {
+        const stId = u.store_id || DEFAULT_STORE_ID;
+        const st = stores.find((s) => s.id === stId);
+        const isDefault = stId === DEFAULT_STORE_ID;
+        return (
+          <div className="flex items-center gap-1.5">
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border ${
+                isDefault
+                  ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                  : 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+              }`}
+            >
+              <Building2 className="w-3 h-3 shrink-0" />
+              {st?.name || u.store_name || 'ERP / POS Ecuador'}
+            </span>
+          </div>
+        );
+      },
     },
     {
       key: 'role',
@@ -155,45 +258,67 @@ export const UsersManagement: React.FC = () => {
     },
   ];
 
+  const currentOrgForNonMaster = stores.find((s) => s.id === userStoreId);
+
   return (
     <div className="space-y-6 animate-fade-in">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Usuarios, Roles & Permisos
+            Usuarios, Roles & Organizaciones
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Administración de accesos con perfiles de seguridad: Administrador, Gerente, Supervisor, Cajero, Bodega, Compras y Auditor.
+            {isMasterAdmin
+              ? 'Crea usuarios asignados a distintas tiendas/organizaciones: cada tienda opera en 0 y completamente aislada.'
+              : `Administración de usuarios exclusivos de "${currentOrgForNonMaster?.name || 'tu tienda'}".`}
           </p>
         </div>
 
-        {hasPermission('manage_users') && (
-          <Button
-            size="md"
-            icon={<Plus className="w-4 h-4" />}
-            onClick={() => setIsNewUserModalOpen(true)}
-          >
-            Invitar / Crear Usuario
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {isMasterAdmin && stores.length > 1 && (
+            <select
+              aria-label="Filtrar por organización"
+              value={storeFilter}
+              onChange={(e) => setStoreFilter(e.target.value)}
+              className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200"
+            >
+              <option value="todas">Todas las organizaciones ({stores.length})</option>
+              {stores.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.name} ({st.code})
+                </option>
+              ))}
+            </select>
+          )}
+
+          {hasPermission('manage_users') && (
+            <Button
+              size="md"
+              icon={<Plus className="w-4 h-4" />}
+              onClick={openCreateModal}
+            >
+              Invitar / Crear Usuario
+            </Button>
+          )}
+        </div>
       </div>
 
       <div className="glass-card p-6 border border-slate-200/80 dark:border-slate-800">
         <DataTable
           columns={columns}
-          data={profiles}
-          searchPlaceholder="Buscar por nombre, correo o rol..."
-          searchableKeys={['full_name', 'email', 'role']}
-          emptyMessage="No se encontraron usuarios registrados."
+          data={visibleProfiles}
+          searchPlaceholder="Buscar por nombre, correo, rol u organización..."
+          searchableKeys={['full_name', 'email', 'role', 'store_name']}
+          emptyMessage="No se encontraron usuarios registrados en esta organización."
         />
       </div>
 
-      {/* Modal Crear Usuario */}
+      {/* Modal Crear Usuario con Selección o Creación de Organización */}
       <Modal
         isOpen={isNewUserModalOpen}
-        onClose={() => setIsNewUserModalOpen(false)}
+        onClose={() => !isSubmitting && setIsNewUserModalOpen(false)}
         title="Crear Nuevo Usuario"
-        subtitle="Asigne el rol y credenciales de acceso institucional"
+        subtitle="Asigne el rol, organización/tienda aislada y credenciales de acceso"
         maxWidth="2xl"
         footer={
           <>
@@ -207,6 +332,80 @@ export const UsersManagement: React.FC = () => {
         }
       >
         <form onSubmit={handleCreateUser} className="space-y-4 py-2 text-xs">
+          {/* Bloque de Organización / Tienda */}
+          <div className="p-4 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-900/60 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <label className="text-xs font-bold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
+                <Building2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                Organización / Tienda Asignada *
+              </label>
+
+              {isMasterAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setCreateNewOrgInline(!createNewOrgInline)}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 dark:text-indigo-300 hover:underline cursor-pointer"
+                >
+                  <StoreIcon className="w-3.5 h-3.5" />
+                  {createNewOrgInline ? 'Seleccionar tienda existente' : '+ Crear nueva organización (en 0)'}
+                </button>
+              )}
+            </div>
+
+            {isMasterAdmin ? (
+              createNewOrgInline ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <Input
+                    label="Nombre de la Nueva Tienda / Organización *"
+                    placeholder="Ej: Market Sucursal Sur"
+                    value={newOrgName}
+                    onChange={(e) => setNewOrgName(e.target.value)}
+                    required
+                  />
+                  <Input
+                    label="RUC de la Nueva Tienda *"
+                    placeholder="1790099988001"
+                    value={newOrgRuc}
+                    onChange={(e) => setNewOrgRuc(e.target.value)}
+                    required
+                  />
+                  <div className="sm:col-span-2">
+                    <Input
+                      label="Dirección (opcional)"
+                      placeholder="Quito, Av. Principal..."
+                      value={newOrgAddress}
+                      onChange={(e) => setNewOrgAddress(e.target.value)}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <select
+                  aria-label="Organización o Tienda Asignada"
+                  value={selectedStoreId}
+                  onChange={(e) => setSelectedStoreId(e.target.value)}
+                  className="input-field font-semibold"
+                >
+                  {stores.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.name} ({st.code} • RUC: {st.ruc})
+                    </option>
+                  ))}
+                </select>
+              )
+            ) : (
+              <div className="px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 font-bold text-slate-800 dark:text-slate-100">
+                {currentOrgForNonMaster?.name || 'Tu Organización'} ({currentOrgForNonMaster?.code || 'TDA'})
+              </div>
+            )}
+
+            <p className="text-[11px] text-indigo-900/80 dark:text-indigo-300 flex items-start gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5 text-indigo-600 dark:text-indigo-400" />
+              <span>
+                Este usuario operará únicamente dentro de su organización asignada. Si pertenece a una tienda nueva, verá el sistema completamente en <strong>0</strong> sin acceso a ventas, productos ni clientes de otras tiendas.
+              </span>
+            </p>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Input
               label="Nombre Completo *"
@@ -219,7 +418,7 @@ export const UsersManagement: React.FC = () => {
             <Input
               label="Correo Electrónico Corporativo *"
               type="email"
-              placeholder="usuario@erpposecuador.com"
+              placeholder="usuario@tiendanueva.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
@@ -253,7 +452,7 @@ export const UsersManagement: React.FC = () => {
                 onChange={(e) => setRole(e.target.value as UserRole)}
                 className="input-field"
               >
-                <option value="administrador">Administrador General (Acceso Total)</option>
+                <option value="administrador">Administrador de Tienda (Acceso Total en su Tienda)</option>
                 <option value="gerente">Gerente Comercial</option>
                 <option value="supervisor">Supervisor de Operaciones</option>
                 <option value="cajero">Cajero / Punto de Venta</option>
@@ -271,7 +470,7 @@ export const UsersManagement: React.FC = () => {
                 onChange={(e) => setPhone(e.target.value)}
               />
               <p className="text-[11px] text-slate-500 mt-1.5">
-                Esta cuenta se registrará sincronizada directamente en Supabase Auth y permitirá el acceso inmediato con su respectivo rol de seguridad.
+                Esta cuenta se registrará sincronizada directamente en Supabase Auth y permitirá el acceso inmediato a su organización.
               </p>
             </div>
           </div>
@@ -317,7 +516,7 @@ export const UsersManagement: React.FC = () => {
                   try {
                     await deleteProfile(userToDelete.id);
                     setUserToDelete(null);
-                  } catch (err) {
+                  } catch {
                     // El error ya es reportado por toast en StoreContext
                   } finally {
                     setIsDeleting(false);

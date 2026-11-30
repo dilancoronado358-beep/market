@@ -5,6 +5,7 @@
 // ==============================================================================
 
 import {
+  Store,
   Product,
   ProductCategory,
   Supplier,
@@ -38,6 +39,39 @@ import { supabase, isSupabaseConfigured } from './supabase';
 // Logo insignia oficial del sistema
 export const DEFAULT_LOGO_URL = 'https://res.cloudinary.com/jellvthl/image/upload/v1794883973/ENSING_PNG_LOGO.jpg';
 
+// Organización / Tienda principal por defecto (Matriz)
+export const DEFAULT_STORE_ID = '10000000-0000-0000-0000-000000000001';
+
+// Determina si el usuario pertenece a la organización principal (ERP / POS Ecuador - MATRIZ-001)
+// y es Administrador Maestro (único con acceso a Nueva Tienda, crear y eliminar organizaciones)
+export function isMasterAdmin(user?: UserProfile | null, stores?: Store[]): boolean {
+  if (!user || user.role !== 'administrador') return false;
+  if (!user.store_id || user.store_id === DEFAULT_STORE_ID) return true;
+  if (Array.isArray(stores)) {
+    const matched = stores.find((s) => s.id === user.store_id);
+    if (matched && (matched.id === DEFAULT_STORE_ID || matched.code === 'MATRIZ-001')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export const DEFAULT_STORE: Store = {
+  id: DEFAULT_STORE_ID,
+  code: 'MATRIZ-001',
+  name: 'ERP / POS Ecuador',
+  trade_name: 'ERP / POS ECUADOR',
+  ruc: '1790012345001',
+  address: 'Av. Amazonas N24-196 y Luis Cordero, Quito, Ecuador',
+  phone: '+593 2 254-8900',
+  email: 'administracion@erpposecuador.com',
+  establishment_code: '001',
+  emission_point_code: '001',
+  logo_url: DEFAULT_LOGO_URL,
+  is_active: true,
+  created_at: new Date().toISOString(),
+};
+
 // Generador de UUIDs estándar versión 4 para llaves primarias PostgreSQL de Supabase
 export const generateUUID = (): string => {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -56,6 +90,8 @@ export const isValidUUID = (val?: string | null): boolean => {
 };
 
 export interface DatabaseSnapshot {
+  stores: Store[];
+  activeStoreId: string;
   settings: SystemSettings;
   profiles: UserProfile[];
   categories: ProductCategory[];
@@ -84,7 +120,10 @@ export interface DatabaseSnapshot {
 
 // Estado inicial limpio en Cero ("EN 0") — Plantilla inicial antes de sincronizar con Supabase
 export const cleanZeroData: DatabaseSnapshot = {
+  stores: [DEFAULT_STORE],
+  activeStoreId: DEFAULT_STORE_ID,
   settings: {
+    store_id: DEFAULT_STORE_ID,
     store_name: 'ERP / POS Ecuador',
     trade_name: 'ERP / POS ECUADOR',
     ruc: '1790012345001',
@@ -283,7 +322,10 @@ export const initialData: DatabaseSnapshot = cleanZeroData;
 // Clase que maneja el motor de base de datos conectado directamente a Supabase
 const STATE_STORAGE_KEY = 'erp_pos_ecuador_state_v2';
 const DELETED_PROFILES_KEY = 'erp_pos_ecuador_deleted_profiles_v1';
+const DELETED_STORES_KEY = 'erp_pos_ecuador_deleted_stores_v1';
 const PENDING_SYNC_KEY = 'erp_pos_ecuador_pending_sync_v1';
+const ACTIVE_STORE_KEY = 'erp_pos_ecuador_active_store_v1';
+const STORE_SETTINGS_KEY = 'erp_pos_ecuador_store_settings_v1';
 const VISIT_META_START = '<!--VISIT_META:';
 const VISIT_META_END = '-->';
 const isTestEnvironment = Boolean(
@@ -389,23 +431,37 @@ class DatabaseEngine {
   public isInitialized: boolean = false;
   private realtimeChannel: any = null;
   private deletedProfileIds: Set<string> = new Set();
+  private deletedStoreIds: Set<string> = new Set();
   private pendingSyncIds: Set<string> = new Set();
+  private storeSettings: Record<string, SystemSettings> = {};
+  private activeStoreId: string = DEFAULT_STORE_ID;
+  private isResetting: boolean = false;
 
   constructor() {
     this.cleanLocalStorage();
     this.deletedProfileIds = this.loadDeletedProfileIds();
+    this.deletedStoreIds = this.loadDeletedStoreIds();
     this.pendingSyncIds = this.loadPendingSyncIds();
+    this.storeSettings = this.loadStoreSettings();
     const saved = this.loadFromStorage();
     const baseData: DatabaseSnapshot = saved
       ? {
           ...JSON.parse(JSON.stringify(cleanZeroData)),
           ...saved,
+          stores:
+            Array.isArray(saved.stores) && saved.stores.length > 0
+              ? saved.stores.filter((s) => !this.deletedStoreIds.has(s.id))
+              : [JSON.parse(JSON.stringify(DEFAULT_STORE))],
           settings: {
             ...JSON.parse(JSON.stringify(cleanZeroData.settings)),
             ...(saved.settings || {}),
           },
         }
       : JSON.parse(JSON.stringify(cleanZeroData));
+
+    if (!baseData.stores.some((s) => s.id === DEFAULT_STORE_ID)) {
+      baseData.stores.unshift(JSON.parse(JSON.stringify(DEFAULT_STORE)));
+    }
 
     if (!baseData.settings.logo_url || baseData.settings.logo_url.includes('dtmqftcsr')) {
       baseData.settings.logo_url = DEFAULT_LOGO_URL;
@@ -417,6 +473,11 @@ class DatabaseEngine {
       );
     }
 
+    baseData.profiles = (baseData.profiles || []).map((p) => ({
+      ...p,
+      store_id: p.store_id || DEFAULT_STORE_ID,
+    }));
+
     baseData.visits = (baseData.visits || []).map((v) => this.normalizeVisitRow(v));
     baseData.returns = (baseData.returns || []).map((r) => this.normalizeReturnRow(r));
     baseData.exchanges = (baseData.exchanges || []).map((e) => this.normalizeExchangeRow(e));
@@ -427,9 +488,298 @@ class DatabaseEngine {
       this.normalizeCashSessionRow(cs, baseData.profiles || [], baseData.sales || [], baseData.cashMovements || [])
     );
 
+    const savedActiveStore = this.loadActiveStoreId();
+    this.activeStoreId =
+      savedActiveStore && baseData.stores.some((s) => s.id === savedActiveStore)
+        ? savedActiveStore
+        : DEFAULT_STORE_ID;
+    baseData.activeStoreId = this.activeStoreId;
+
+    if (!this.storeSettings[DEFAULT_STORE_ID]) {
+      this.storeSettings[DEFAULT_STORE_ID] = {
+        ...JSON.parse(JSON.stringify(cleanZeroData.settings)),
+        ...baseData.settings,
+        store_id: DEFAULT_STORE_ID,
+      };
+    }
+
     this.data = baseData;
+    this.ensureStoreResources(this.activeStoreId);
     this.syncWithSupabase();
     this.initRealtime();
+  }
+
+  private loadDeletedStoreIds(): Set<string> {
+    if (isTestEnvironment) return new Set();
+    try {
+      if (typeof localStorage === 'undefined') return new Set();
+      const raw = localStorage.getItem(DELETED_STORES_KEY);
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? new Set(parsed.filter((id) => typeof id === 'string')) : new Set();
+    } catch {
+      return new Set();
+    }
+  }
+
+  private markStoreDeleted(storeId: string) {
+    if (!storeId || storeId === DEFAULT_STORE_ID) return;
+    this.deletedStoreIds.add(storeId);
+    if (isTestEnvironment) return;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(DELETED_STORES_KEY, JSON.stringify(Array.from(this.deletedStoreIds)));
+      }
+    } catch {
+      // Ignorar
+    }
+  }
+
+  private loadActiveStoreId(): string | null {
+    if (isTestEnvironment) return null;
+    try {
+      if (typeof localStorage === 'undefined') return null;
+      return localStorage.getItem(ACTIVE_STORE_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  private saveActiveStoreId(storeId: string) {
+    if (isTestEnvironment) return;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(ACTIVE_STORE_KEY, storeId);
+      }
+    } catch {
+      // Ignorar
+    }
+  }
+
+  private loadStoreSettings(): Record<string, SystemSettings> {
+    if (isTestEnvironment) return {};
+    try {
+      if (typeof localStorage === 'undefined') return {};
+      const raw = localStorage.getItem(STORE_SETTINGS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private saveStoreSettings() {
+    if (isTestEnvironment) return;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORE_SETTINGS_KEY, JSON.stringify(this.storeSettings));
+      }
+    } catch {
+      // Ignorar
+    }
+  }
+
+  private belongsToStore(item: { store_id?: string | null } | null | undefined, storeId: string): boolean {
+    if (!item) return false;
+    return (item.store_id || DEFAULT_STORE_ID) === storeId;
+  }
+
+  private belongsToActiveStore(item: { store_id?: string | null } | null | undefined): boolean {
+    return this.belongsToStore(item, this.activeStoreId);
+  }
+
+  private createConsumidorFinalForStore(storeId: string): Customer {
+    return {
+      id: storeId === DEFAULT_STORE_ID ? 'e0000000-0000-0000-0000-000000000001' : generateUUID(),
+      store_id: storeId,
+      identification_type: 'consumidor_final',
+      identification_number: '9999999999999',
+      full_name: 'CONSUMIDOR FINAL',
+      address: 'Ecuador',
+      is_active: true,
+      total_purchases_count: 0,
+      total_spent: 0,
+      created_at: new Date().toISOString(),
+    };
+  }
+
+  private buildSettingsFromStore(store: Store): SystemSettings {
+    return {
+      store_id: store.id,
+      store_name: store.name,
+      trade_name: store.trade_name || store.name,
+      ruc: store.ruc || '1790012345001',
+      address: store.address || 'Ecuador',
+      phone: store.phone || '+593 0 000-0000',
+      email: store.email || 'administracion@erpposecuador.com',
+      establishment_code: store.establishment_code || '001',
+      emission_point_code: store.emission_point_code || '001',
+      currency: 'USD',
+      default_iva_rate: 15.0,
+      sri_environment: '1',
+      allow_negative_stock: false,
+      require_supervisor_for_discount: true,
+      max_cashier_discount: 5.0,
+      logo_url: store.logo_url || DEFAULT_LOGO_URL,
+    };
+  }
+
+  private ensureStoreResources(storeId: string) {
+    const resolvedId = storeId || DEFAULT_STORE_ID;
+    let store = this.data.stores.find((s) => s.id === resolvedId);
+    if (!store) {
+      store =
+        resolvedId === DEFAULT_STORE_ID
+          ? JSON.parse(JSON.stringify(DEFAULT_STORE))
+          : {
+              ...JSON.parse(JSON.stringify(DEFAULT_STORE)),
+              id: resolvedId,
+              code: `TDA-${String(this.data.stores.length + 1).padStart(3, '0')}`.slice(0, 10),
+              name: `Tienda ${this.data.stores.length + 1}`,
+              trade_name: `TIENDA ${this.data.stores.length + 1}`,
+              created_at: new Date().toISOString(),
+            };
+      this.data.stores = [...this.data.stores, store!];
+    }
+
+    if (!this.storeSettings[resolvedId]) {
+      this.storeSettings[resolvedId] = this.buildSettingsFromStore(store!);
+    }
+
+    const hasCF = this.data.customers.some(
+      (c) =>
+        this.belongsToStore(c, resolvedId) &&
+        (c.identification_type === 'consumidor_final' || c.identification_number === '9999999999999')
+    );
+    if (!hasCF) {
+      this.data.customers = [...this.data.customers, this.createConsumidorFinalForStore(resolvedId)];
+    }
+  }
+
+  public getActiveStoreId(): string {
+    return this.activeStoreId;
+  }
+
+  public getStoreById(storeId?: string | null): Store | undefined {
+    const id = storeId || DEFAULT_STORE_ID;
+    return this.data.stores.find((s) => s.id === id);
+  }
+
+  public setActiveStore(storeId?: string | null) {
+    const targetId = storeId || DEFAULT_STORE_ID;
+    if (this.activeStoreId === targetId && this.storeSettings[targetId]) {
+      return;
+    }
+    this.activeStoreId = targetId;
+    this.data.activeStoreId = targetId;
+    this.ensureStoreResources(targetId);
+    this.data.settings = { ...this.storeSettings[targetId] };
+    this.saveActiveStoreId(targetId);
+    this.saveStoreSettings();
+    this.saveToStorage();
+    this.notify();
+  }
+
+  private async upsertStoreToSupabase(store: Store, settings: SystemSettings): Promise<boolean> {
+    if (!isSupabaseConfigured || !supabase) return false;
+    const sb = supabase;
+    const storePayload: Record<string, any> = {
+      id: store.id,
+      code: (store.code || 'TDA-001').slice(0, 10),
+      name: store.name,
+      trade_name: store.trade_name || store.name,
+      ruc: (store.ruc || '1790012345001').slice(0, 13),
+      address: store.address || 'Ecuador',
+      phone: store.phone || null,
+      email: store.email || null,
+      establishment_code: (store.establishment_code || '001').slice(0, 3),
+      emission_point_code: (store.emission_point_code || '001').slice(0, 3),
+      is_active: store.is_active ?? true,
+      logo_url: store.logo_url || DEFAULT_LOGO_URL,
+      updated_at: new Date().toISOString(),
+    };
+
+    let res = await this.execSupabaseResult('Supabase stores upsert', sb.from('stores').upsert(storePayload));
+    if (!res.ok && isColumnMissingError(res.error)) {
+      const { logo_url: _omit, ...fallbackStorePayload } = storePayload;
+      res = await this.execSupabaseResult('Supabase stores upsert fallback', sb.from('stores').upsert(fallbackStorePayload));
+    }
+
+    if (res.ok) {
+      const settingsPayload: Record<string, any> = {
+        store_id: store.id,
+        store_name: settings.store_name,
+        trade_name: settings.trade_name,
+        ruc: (settings.ruc || '1790012345001').slice(0, 13),
+        address: settings.address || 'Ecuador',
+        phone: settings.phone || null,
+        email: settings.email || null,
+        establishment_code: (settings.establishment_code || '001').slice(0, 3),
+        emission_point_code: (settings.emission_point_code || '001').slice(0, 3),
+        default_iva_rate: settings.default_iva_rate ?? 15,
+        allow_negative_stock: Boolean(settings.allow_negative_stock),
+        require_supervisor_for_discount: Boolean(settings.require_supervisor_for_discount),
+        max_cashier_discount: settings.max_cashier_discount ?? 5,
+        logo_url: settings.logo_url || DEFAULT_LOGO_URL,
+        updated_at: new Date().toISOString(),
+      };
+      if (settings.id) {
+        await this.execSupabaseResult(
+          'Supabase system_settings update by id',
+          sb.from('system_settings').update(settingsPayload).eq('id', settings.id)
+        );
+      } else {
+        const { data: existingSettings } = await sb
+          .from('system_settings')
+          .select('id')
+          .eq('store_id', store.id)
+          .limit(1);
+        if (Array.isArray(existingSettings) && existingSettings[0]?.id) {
+          settings.id = existingSettings[0].id;
+          await this.execSupabaseResult(
+            'Supabase system_settings update by store_id',
+            sb.from('system_settings').update(settingsPayload).eq('id', settings.id)
+          );
+        } else {
+          const newSettingsId = generateUUID();
+          const ins = await this.execSupabaseResult(
+            'Supabase system_settings insert',
+            sb.from('system_settings').insert({ id: newSettingsId, ...settingsPayload })
+          );
+          if (ins.ok) {
+            settings.id = newSettingsId;
+          }
+        }
+      }
+    }
+    return res.ok;
+  }
+
+  private async insertSupabaseTenantRow(
+    table: string,
+    payload: Record<string, any>,
+    storeId: string = this.activeStoreId,
+    recordId?: string
+  ): Promise<{ ok: boolean; error?: { code?: string; message?: string } }> {
+    if (!isSupabaseConfigured || !supabase) return { ok: false };
+    const sb = supabase;
+    const withStore = { ...payload, store_id: storeId };
+    const res = await this.execSupabaseResult(`Supabase ${table} insert`, sb.from(table).insert(withStore));
+    if (res.ok) {
+      if (recordId) this.clearPendingSync(recordId);
+      return res;
+    }
+    if (isColumnMissingError(res.error)) {
+      // Solo reintentar sin store_id para la tienda principal (evita mezclar datos de otras organizaciones antes de correr el SQL multi-tienda)
+      if (storeId === DEFAULT_STORE_ID) {
+        const retryRes = await this.execSupabaseResult(`Supabase ${table} insert legacy`, sb.from(table).insert(payload));
+        if (retryRes.ok && recordId) this.clearPendingSync(recordId);
+        return retryRes;
+      }
+      if (recordId) this.markPendingSync(recordId);
+    }
+    return res;
   }
 
   // Elimina únicamente residuos legacy de versiones anteriores de localStorage
@@ -489,16 +839,31 @@ class DatabaseEngine {
   }
 
   public mergeRemoteProfiles(remoteProfiles: UserProfile[]): UserProfile[] {
+    const localById = new Map(this.data.profiles.map((p) => [p.id, p]));
     if (!Array.isArray(remoteProfiles) || remoteProfiles.length === 0) {
       this.data.profiles = this.data.profiles.filter((p) => !this.deletedProfileIds.has(p.id));
       return [...this.data.profiles];
     }
-    const filteredRemote = remoteProfiles.filter((p) => !this.deletedProfileIds.has(p.id));
+    const filteredRemote = remoteProfiles
+      .filter((p) => !this.deletedProfileIds.has(p.id))
+      .map((p) => {
+        const local = localById.get(p.id);
+        const resolvedStoreId = p.store_id || local?.store_id || DEFAULT_STORE_ID;
+        const store = this.getStoreById(resolvedStoreId);
+        return {
+          ...p,
+          store_id: resolvedStoreId,
+          store_name: store?.name || p.store_name || local?.store_name,
+        };
+      });
     const remoteIds = new Set(filteredRemote.map((p) => p.id));
     const defaultProfileIds = new Set(cleanZeroData.profiles.map((dp) => dp.id));
-    const localOnly = this.data.profiles.filter(
-      (p) => !remoteIds.has(p.id) && !this.deletedProfileIds.has(p.id) && !defaultProfileIds.has(p.id)
-    );
+    const localOnly = this.data.profiles
+      .filter((p) => !remoteIds.has(p.id) && !this.deletedProfileIds.has(p.id) && !defaultProfileIds.has(p.id))
+      .map((p) => ({
+        ...p,
+        store_id: p.store_id || DEFAULT_STORE_ID,
+      }));
     const merged = [...filteredRemote, ...localOnly];
     if (merged.length > 0) {
       this.data.profiles = merged;
@@ -607,6 +972,7 @@ class DatabaseEngine {
 
     return {
       id: raw.id,
+      store_id: raw.store_id || DEFAULT_STORE_ID,
       visit_number: raw.visit_number || `VIS-${new Date().getFullYear()}-0001`,
       supplier_id: raw.supplier_id,
       sales_rep_name: raw.sales_rep_name || 'Representante',
@@ -638,6 +1004,7 @@ class DatabaseEngine {
     const prod = this.data?.products?.find((p) => p.id === raw.product_id);
     return {
       id: raw.id,
+      store_id: raw.store_id || DEFAULT_STORE_ID,
       visit_id: raw.visit_id,
       product_id: raw.product_id,
       product_name: raw.product_name || prod?.name || 'Producto',
@@ -661,6 +1028,7 @@ class DatabaseEngine {
     const prod = this.data?.products?.find((p) => p.id === raw.product_id);
     return {
       id: raw.id,
+      store_id: raw.store_id || DEFAULT_STORE_ID,
       incident_number: raw.incident_number || `INC-${new Date().getFullYear()}-${String(raw.id || '').slice(0, 4).toUpperCase()}`,
       visit_id: raw.visit_id || undefined,
       supplier_id: raw.supplier_id,
@@ -702,6 +1070,7 @@ class DatabaseEngine {
 
     return {
       id: raw.id,
+      store_id: raw.store_id || DEFAULT_STORE_ID,
       return_number: raw.return_number || 'DEV-0000',
       visit_id: raw.visit_id || undefined,
       supplier_id: raw.supplier_id,
@@ -741,6 +1110,7 @@ class DatabaseEngine {
 
     return {
       id: raw.id,
+      store_id: raw.store_id || DEFAULT_STORE_ID,
       exchange_number: raw.exchange_number || 'CAM-0000',
       visit_id: raw.visit_id || undefined,
       supplier_id: raw.supplier_id,
@@ -768,6 +1138,7 @@ class DatabaseEngine {
     }
     return {
       id: raw.id,
+      store_id: raw.store_id || DEFAULT_STORE_ID,
       replacement_number: raw.replacement_number || 'REP-0000',
       origin_visit_id: originVisitId,
       origin_incident_id: raw.origin_incident_id || undefined,
@@ -795,6 +1166,7 @@ class DatabaseEngine {
         : 'egreso';
     return {
       id: raw?.id || generateUUID(),
+      store_id: raw?.store_id || DEFAULT_STORE_ID,
       session_id: raw?.session_id || '',
       movement_type: movementType,
       amount: toSafeNumber(raw?.amount, 0),
@@ -810,6 +1182,7 @@ class DatabaseEngine {
     const prod = raw?.product_id ? catalog.find((p) => p.id === raw.product_id) : undefined;
     return {
       id: raw?.id || generateUUID(),
+      store_id: raw?.store_id || DEFAULT_STORE_ID,
       sale_id: raw?.sale_id || '',
       product_id: raw?.product_id || '',
       product_name: raw?.product_name || prod?.name || 'Producto',
@@ -842,6 +1215,7 @@ class DatabaseEngine {
 
     return {
       id: raw?.id || generateUUID(),
+      store_id: raw?.store_id || DEFAULT_STORE_ID,
       sale_number: raw?.sale_number || 'VTA-0000',
       session_id: raw?.session_id || raw?.cash_session_id || undefined,
       customer_id: raw?.customer_id || 'e0000000-0000-0000-0000-000000000001',
@@ -931,6 +1305,7 @@ class DatabaseEngine {
 
     return {
       id: raw?.id || generateUUID(),
+      store_id: raw?.store_id || DEFAULT_STORE_ID,
       session_number: raw?.session_number || 'TUR-0000',
       cash_register_id: raw?.cash_register_id || raw?.register_code || 'CAJA-01',
       user_id: userId,
@@ -954,7 +1329,7 @@ class DatabaseEngine {
     };
   }
 
-  private mergeWithLocalPending<T extends { id: string; updated_at?: string; created_at?: string }>(
+  private mergeWithLocalPending<T extends { id: string; store_id?: string; updated_at?: string; created_at?: string }>(
     remoteList: T[],
     localList: T[],
     mergeFields?: (remoteItem: T, localItem: T) => T
@@ -964,15 +1339,23 @@ class DatabaseEngine {
 
     const mergedRemote = remoteList.map((remoteItem) => {
       const localItem = localById.get(remoteItem.id);
-      if (!localItem) return remoteItem;
+      if (!localItem) {
+        return { ...remoteItem, store_id: remoteItem.store_id || DEFAULT_STORE_ID };
+      }
       if (this.pendingSyncIds.has(remoteItem.id)) {
         return localItem;
       }
-      return mergeFields ? mergeFields(remoteItem, localItem) : remoteItem;
+      const combined = mergeFields ? mergeFields(remoteItem, localItem) : remoteItem;
+      return {
+        ...combined,
+        store_id: remoteItem.store_id || localItem.store_id || DEFAULT_STORE_ID,
+      };
     });
 
     const localPendingOnly = localList.filter(
-      (item) => !remoteIds.has(item.id) && this.pendingSyncIds.has(item.id)
+      (item) =>
+        !remoteIds.has(item.id) &&
+        (this.pendingSyncIds.has(item.id) || (item.store_id && item.store_id !== DEFAULT_STORE_ID))
     );
 
     return [...localPendingOnly, ...mergedRemote];
@@ -1035,13 +1418,17 @@ class DatabaseEngine {
 
   // Sincronización completa con Supabase PostgreSQL
   public async syncWithSupabase(): Promise<DatabaseSnapshot> {
+    if (this.isResetting) {
+      return this.getSnapshot();
+    }
     if (!isSupabaseConfigured || !supabase) {
       this.isInitialized = true;
       this.notify();
-      return this.data;
+      return this.getSnapshot();
     }
     try {
       const [
+        { data: storesData },
         { data: prods, error: prodsErr },
         { data: cats },
         { data: supps },
@@ -1064,6 +1451,7 @@ class DatabaseEngine {
         { data: settingsData },
         { data: profsData },
       ] = await Promise.all([
+        supabase.from('stores').select('*').order('created_at', { ascending: true }),
         supabase.from('products').select('*').order('created_at', { ascending: false }),
         supabase.from('product_categories').select('*').order('name', { ascending: true }),
         supabase.from('suppliers').select('*').order('business_name', { ascending: true }),
@@ -1083,17 +1471,61 @@ class DatabaseEngine {
         supabase.from('internal_documents').select('*').order('created_at', { ascending: false }),
         supabase.from('purchase_orders').select('*').order('created_at', { ascending: false }),
         supabase.from('audit_logs').select('*').order('created_at', { ascending: false }),
-        supabase.from('system_settings').select('*').limit(1),
+        supabase.from('system_settings').select('*'),
         supabase.from('profiles').select('*').order('created_at', { ascending: true }),
       ]);
+
+      if (this.isResetting) {
+        return this.getSnapshot();
+      }
 
       if (prodsErr) {
         console.warn('Error fetching products from Supabase:', prodsErr);
       }
 
+      // 1. Sincronizar lista de organizaciones / tiendas (ignorando tiendas eliminadas)
+      if (Array.isArray(storesData) && storesData.length > 0) {
+        const remoteStores: Store[] = storesData
+          .filter((st: any) => !this.deletedStoreIds.has(st.id))
+          .map((st: any) => ({
+            id: st.id,
+            code: st.code || 'MATRIZ-001',
+            name: st.name || 'ERP / POS Ecuador',
+            trade_name: st.trade_name || st.name || 'ERP / POS ECUADOR',
+            ruc: st.ruc || '1790012345001',
+            address: st.address || 'Ecuador',
+            phone: st.phone || '+593 2 254-8900',
+            email: st.email || 'administracion@erpposecuador.com',
+            establishment_code: st.establishment_code || '001',
+            emission_point_code: st.emission_point_code || '001',
+            logo_url: st.logo_url && !String(st.logo_url).includes('dtmqftcsr') ? st.logo_url : DEFAULT_LOGO_URL,
+            is_active: st.is_active ?? true,
+            created_at: st.created_at || new Date().toISOString(),
+          }));
+        const remoteStoreIds = new Set(remoteStores.map((s) => s.id));
+        const localOnlyStores = this.data.stores.filter(
+          (s) => !remoteStoreIds.has(s.id) && !this.deletedStoreIds.has(s.id)
+        );
+        const mergedStores = [...remoteStores, ...localOnlyStores];
+        if (!mergedStores.some((s) => s.id === DEFAULT_STORE_ID)) {
+          mergedStores.unshift(JSON.parse(JSON.stringify(DEFAULT_STORE)));
+        }
+        this.data.stores = mergedStores;
+      }
+
       if (Array.isArray(cats) && cats.length > 0) this.data.categories = cats;
-      if (Array.isArray(prods)) this.data.products = prods;
-      if (Array.isArray(supps)) this.data.suppliers = supps;
+      if (Array.isArray(prods)) {
+        this.data.products = this.mergeWithLocalPending(
+          prods.map((p: any) => ({ ...p, store_id: p.store_id || DEFAULT_STORE_ID })),
+          this.data.products
+        );
+      }
+      if (Array.isArray(supps)) {
+        this.data.suppliers = this.mergeWithLocalPending(
+          supps.map((s: any) => ({ ...s, store_id: s.store_id || DEFAULT_STORE_ID })),
+          this.data.suppliers
+        );
+      }
       if (Array.isArray(visits)) {
         const normalizedVisits = visits.map((v) => this.normalizeVisitRow(v));
         this.data.visits = this.mergeWithLocalPending(
@@ -1156,14 +1588,27 @@ class DatabaseEngine {
           })
         );
       }
-      if (Array.isArray(movs)) this.data.movements = movs;
-      if (Array.isArray(custs)) this.data.customers = custs;
+      if (Array.isArray(movs)) {
+        this.data.movements = this.mergeWithLocalPending(
+          movs.map((m: any) => ({ ...m, store_id: m.store_id || DEFAULT_STORE_ID })),
+          this.data.movements
+        );
+      }
+      if (Array.isArray(custs)) {
+        this.data.customers = this.mergeWithLocalPending(
+          custs.map((c: any) => ({ ...c, store_id: c.store_id || DEFAULT_STORE_ID })),
+          this.data.customers
+        );
+      }
       if (Array.isArray(saleItemsData)) {
-        this.data.saleItems = saleItemsData.map((si) => this.normalizeSaleItemRow(si, this.data.products));
+        this.data.saleItems = this.mergeWithLocalPending(
+          saleItemsData.map((si) => this.normalizeSaleItemRow(si, this.data.products)),
+          this.data.saleItems
+        );
       }
       if (Array.isArray(salesData)) {
         const normalizedSales = salesData.map((s) => this.normalizeSaleRow(s, this.data.saleItems));
-        this.data.sales = normalizedSales;
+        this.data.sales = this.mergeWithLocalPending(normalizedSales, this.data.sales);
       }
       if (Array.isArray(cashMovs)) {
         this.data.cashMovements = this.mergeWithLocalPending(
@@ -1190,12 +1635,21 @@ class DatabaseEngine {
           })
         );
       }
-      if (Array.isArray(electronicDocsData)) this.data.electronicDocs = electronicDocsData;
+      if (Array.isArray(electronicDocsData)) {
+        this.data.electronicDocs = this.mergeWithLocalPending(
+          electronicDocsData.map((d: any) => ({ ...d, store_id: d.store_id || DEFAULT_STORE_ID })),
+          this.data.electronicDocs
+        );
+      }
       if (Array.isArray(internalDocsData) && internalDocsData.length > 0) {
-        this.data.internalDocs = internalDocsData;
+        this.data.internalDocs = this.mergeWithLocalPending(
+          internalDocsData.map((d: any) => ({ ...d, store_id: d.store_id || DEFAULT_STORE_ID })),
+          this.data.internalDocs
+        );
       } else if (this.data.sales.length > 0) {
         this.data.internalDocs = this.data.sales.map((s) => ({
           id: generateUUID(),
+          store_id: s.store_id || DEFAULT_STORE_ID,
           doc_number: s.internal_doc_number || s.sale_number,
           doc_type: 'comprobante_venta_interno',
           reference_id: s.id,
@@ -1213,14 +1667,32 @@ class DatabaseEngine {
           created_at: s.created_at,
         }));
       }
-      if (Array.isArray(purchaseOrdersData)) this.data.purchaseOrders = purchaseOrdersData;
-      if (Array.isArray(auditLogsData)) this.data.auditLogs = auditLogsData;
+      if (Array.isArray(purchaseOrdersData)) {
+        this.data.purchaseOrders = this.mergeWithLocalPending(
+          purchaseOrdersData.map((po: any) => ({ ...po, store_id: po.store_id || DEFAULT_STORE_ID })),
+          this.data.purchaseOrders
+        );
+      }
+      if (Array.isArray(auditLogsData)) {
+        this.data.auditLogs = this.mergeWithLocalPending(
+          auditLogsData.map((log: any) => ({ ...log, store_id: log.store_id || DEFAULT_STORE_ID })),
+          this.data.auditLogs
+        );
+      }
       if (Array.isArray(settingsData) && settingsData.length > 0) {
-        const mergedSettings = { ...this.data.settings, ...settingsData[0] };
-        if (!mergedSettings.logo_url || mergedSettings.logo_url.includes('dtmqftcsr')) {
-          mergedSettings.logo_url = DEFAULT_LOGO_URL;
+        for (const row of settingsData as any[]) {
+          const stId = row.store_id || DEFAULT_STORE_ID;
+          const prevSettings = this.storeSettings[stId] || JSON.parse(JSON.stringify(cleanZeroData.settings));
+          const mergedSettings: SystemSettings = {
+            ...prevSettings,
+            ...row,
+            store_id: stId,
+          };
+          if (!mergedSettings.logo_url || mergedSettings.logo_url.includes('dtmqftcsr')) {
+            mergedSettings.logo_url = DEFAULT_LOGO_URL;
+          }
+          this.storeSettings[stId] = mergedSettings;
         }
-        this.data.settings = mergedSettings;
       }
       if (Array.isArray(profsData) && profsData.length > 0) {
         this.mergeRemoteProfiles(profsData);
@@ -1228,7 +1700,11 @@ class DatabaseEngine {
         this.data.profiles = this.data.profiles.filter((p) => !this.deletedProfileIds.has(p.id));
       }
 
+      this.ensureStoreResources(this.activeStoreId);
+      this.data.settings = { ...this.storeSettings[this.activeStoreId] };
+
       this.isInitialized = true;
+      this.saveStoreSettings();
       this.saveToStorage();
       this.notify();
     } catch (err) {
@@ -1236,15 +1712,18 @@ class DatabaseEngine {
       this.isInitialized = true;
       this.notify();
     }
-    return this.data;
+    return this.getSnapshot();
   }
 
 
   public seedTestData() {
     this.deletedProfileIds.clear();
-    if (this.data.products.length === 0) {
+    const sid = this.activeStoreId || DEFAULT_STORE_ID;
+    this.ensureStoreResources(sid);
+    if (!this.data.products.some((p) => this.belongsToStore(p, sid))) {
       this.data.products.push({
         id: 'a765e0b6-2fcb-40fd-b71d-069b246c6a1a',
+        store_id: sid,
         internal_code: 'ABR-001',
         barcode: '7861001234567',
         name: 'Aceite Comestible 1L',
@@ -1266,9 +1745,10 @@ class DatabaseEngine {
         updated_at: new Date().toISOString(),
       });
     }
-    if (this.data.suppliers.length === 0) {
+    if (!this.data.suppliers.some((s) => this.belongsToStore(s, sid))) {
       this.data.suppliers.push({
         id: '6d1da238-b55b-4f3f-9f81-23b03d172148',
+        store_id: sid,
         ruc: '1790005527001',
         business_name: 'PRONACA C.A.',
         trade_name: 'PRONACA',
@@ -1280,9 +1760,10 @@ class DatabaseEngine {
         created_at: new Date().toISOString(),
       });
     }
-    if (this.data.visits.length === 0) {
+    if (!this.data.visits.some((v) => this.belongsToStore(v, sid))) {
       this.data.visits.push({
         id: generateUUID(),
+        store_id: sid,
         visit_number: 'VIS-2026-0001',
         supplier_id: '6d1da238-b55b-4f3f-9f81-23b03d172148',
         sales_rep_name: 'Carlos Ruiz',
@@ -1296,9 +1777,10 @@ class DatabaseEngine {
         updated_at: new Date().toISOString(),
       });
     }
-    if (this.data.cashSessions.length === 0) {
+    if (!this.data.cashSessions.some((c) => this.belongsToStore(c, sid))) {
       this.data.cashSessions.push({
         id: generateUUID(),
+        store_id: sid,
         session_number: 'CAJA-2026-0001',
         cash_register_id: 'reg-01',
         user_id: 'ee9ecaf2-3a09-4a1a-af8f-fd417a743628',
@@ -1323,6 +1805,8 @@ class DatabaseEngine {
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(this.data));
+        this.saveStoreSettings();
+        this.saveActiveStoreId(this.activeStoreId);
       }
     } catch {
       // Ignorar errores de almacenamiento local
@@ -1347,36 +1831,428 @@ class DatabaseEngine {
   }
 
   public getSnapshot(): DatabaseSnapshot {
+    this.ensureStoreResources(this.activeStoreId);
+    const activeSettings = this.storeSettings[this.activeStoreId] || this.data.settings;
+    const profilesWithStore = this.data.profiles.map((p) => {
+      const stId = p.store_id || DEFAULT_STORE_ID;
+      const store = this.data.stores.find((s) => s.id === stId);
+      return {
+        ...p,
+        store_id: stId,
+        store_name: store?.name || p.store_name || DEFAULT_STORE.name,
+      };
+    });
+
     return {
-      ...this.data,
-      products: [...this.data.products],
-      suppliers: [...this.data.suppliers],
-      customers: [...this.data.customers],
-      visits: [...this.data.visits],
-      visitItems: [...this.data.visitItems],
-      movements: [...this.data.movements],
-      sales: [...this.data.sales],
-      saleItems: [...this.data.saleItems],
+      stores: [...this.data.stores],
+      activeStoreId: this.activeStoreId,
+      settings: { ...activeSettings, store_id: this.activeStoreId },
       categories: [...this.data.categories],
-      profiles: [...this.data.profiles],
-      cashSessions: [...this.data.cashSessions],
-      cashMovements: [...this.data.cashMovements],
-      electronicDocs: [...this.data.electronicDocs],
-      internalDocs: [...this.data.internalDocs],
-      purchaseOrders: [...this.data.purchaseOrders],
-      auditLogs: [...this.data.auditLogs],
-      incidents: [...this.data.incidents],
-      returns: [...this.data.returns],
-      exchanges: [...this.data.exchanges],
-      replacements: [...this.data.replacements],
-      emailQueue: [...this.data.emailQueue],
+      profiles: profilesWithStore,
       automations: [...this.data.automations],
-      notifications: [...this.data.notifications],
+      products: this.data.products.filter((x) => this.belongsToActiveStore(x)),
+      suppliers: this.data.suppliers.filter((x) => this.belongsToActiveStore(x)),
+      customers: this.data.customers.filter((x) => this.belongsToActiveStore(x)),
+      visits: this.data.visits.filter((x) => this.belongsToActiveStore(x)),
+      visitItems: this.data.visitItems.filter((x) => this.belongsToActiveStore(x)),
+      movements: this.data.movements.filter((x) => this.belongsToActiveStore(x)),
+      sales: this.data.sales.filter((x) => this.belongsToActiveStore(x)),
+      saleItems: this.data.saleItems.filter((x) => this.belongsToActiveStore(x)),
+      cashSessions: this.data.cashSessions.filter((x) => this.belongsToActiveStore(x)),
+      cashMovements: this.data.cashMovements.filter((x) => this.belongsToActiveStore(x)),
+      electronicDocs: this.data.electronicDocs.filter((x) => this.belongsToActiveStore(x)),
+      internalDocs: this.data.internalDocs.filter((x) => this.belongsToActiveStore(x)),
+      purchaseOrders: this.data.purchaseOrders.filter((x) => this.belongsToActiveStore(x)),
+      auditLogs: this.data.auditLogs.filter((x) => this.belongsToActiveStore(x)),
+      incidents: this.data.incidents.filter((x) => this.belongsToActiveStore(x)),
+      returns: this.data.returns.filter((x) => this.belongsToActiveStore(x)),
+      exchanges: this.data.exchanges.filter((x) => this.belongsToActiveStore(x)),
+      replacements: this.data.replacements.filter((x) => this.belongsToActiveStore(x)),
+      emailQueue: this.data.emailQueue.filter((x) => this.belongsToActiveStore(x)),
+      notifications: this.data.notifications.filter((x) => this.belongsToActiveStore(x)),
     };
   }
 
   public persistState() {
     this.persist();
+  }
+
+  // --- MULTI-TIENDA / ORGANIZACIONES Y REINICIO EN 0 ("NUEVA TIENDA") ---
+  public async createStore(
+    storeData: {
+      name: string;
+      trade_name?: string;
+      ruc: string;
+      address?: string;
+      phone?: string;
+      email?: string;
+      establishment_code?: string;
+      emission_point_code?: string;
+      logo_url?: string;
+    },
+    actorId: string = 'd0000000-0000-0000-0000-000000000001',
+    actorName: string = 'Administrador',
+    options?: {
+      switchToNew?: boolean;
+      initialAdmin?: {
+        full_name: string;
+        email: string;
+        password: string;
+        phone?: string;
+      };
+    }
+  ): Promise<{ store: Store; adminUser?: UserProfile; adminError?: string }> {
+    const cleanName = storeData.name.trim();
+    if (!cleanName) throw new Error('El nombre de la nueva tienda/organización es obligatorio.');
+
+    const storeId = generateUUID();
+    const seq = this.data.stores.length + 1;
+    const code = `TDA-${String(seq).padStart(3, '0')}`.slice(0, 10);
+    const nowIso = new Date().toISOString();
+
+    const newStore: Store = {
+      id: storeId,
+      code,
+      name: cleanName,
+      trade_name: (storeData.trade_name || cleanName).trim().toUpperCase(),
+      ruc: (storeData.ruc || '1790012345001').trim(),
+      address: (storeData.address || 'Ecuador').trim(),
+      phone: (storeData.phone || '+593 0 000-0000').trim(),
+      email: (storeData.email || 'administracion@erpposecuador.com').trim(),
+      establishment_code: (storeData.establishment_code || '001').trim().slice(0, 3),
+      emission_point_code: (storeData.emission_point_code || '001').trim().slice(0, 3),
+      logo_url: storeData.logo_url?.trim() || DEFAULT_LOGO_URL,
+      is_active: true,
+      created_at: nowIso,
+    };
+
+    const newSettings = this.buildSettingsFromStore(newStore);
+    this.data.stores = [...this.data.stores, newStore];
+    this.storeSettings[storeId] = newSettings;
+    this.ensureStoreResources(storeId);
+
+    // Sincronizar tienda y configuración inicial en Supabase antes de crear usuarios ligados por FK
+    await this.upsertStoreToSupabase(newStore, newSettings);
+
+    let adminUser: UserProfile | undefined;
+    let adminError: string | undefined;
+    if (options?.initialAdmin && options.initialAdmin.email.trim() && options.initialAdmin.full_name.trim()) {
+      const res = await this.createProfile({
+        full_name: options.initialAdmin.full_name.trim(),
+        email: options.initialAdmin.email.trim(),
+        role: 'administrador',
+        phone: options.initialAdmin.phone?.trim(),
+        password: options.initialAdmin.password,
+        store_id: storeId,
+      });
+      if (res.success && res.user) {
+        adminUser = res.user;
+      } else {
+        adminError = res.error;
+      }
+    }
+
+    if (options?.switchToNew) {
+      this.activeStoreId = storeId;
+      this.data.activeStoreId = storeId;
+      this.data.settings = { ...newSettings };
+      this.saveActiveStoreId(storeId);
+    }
+
+    this.addAuditLog(
+      actorId,
+      actorName,
+      'CREACION_NUEVA_TIENDA',
+      'Organizaciones & Tiendas',
+      newStore.code,
+      `Nueva organización creada en 0: ${newStore.name} (RUC: ${newStore.ruc})`
+    );
+    this.persist();
+    return { store: newStore, adminUser, adminError };
+  }
+
+  public async resetStoreData(
+    targetStoreId: string = this.activeStoreId,
+    options?: {
+      newStoreName?: string;
+      newTradeName?: string;
+      newRuc?: string;
+      newAddress?: string;
+      newPhone?: string;
+      newEmail?: string;
+    },
+    _actorId: string = 'd0000000-0000-0000-0000-000000000001',
+    _actorName: string = 'Administrador'
+  ): Promise<{ clearedCount: number }> {
+    const storeId = targetStoreId || this.activeStoreId || DEFAULT_STORE_ID;
+    this.isResetting = true;
+
+    try {
+      // Capturar IDs por tabla pertenecientes únicamente a esta tienda (respaldo seguro si Supabase aún no tiene store_id)
+      const collectIds = <T extends { id: string; store_id?: string }>(arr: T[]) =>
+        arr.filter((x) => this.belongsToStore(x, storeId)).map((x) => x.id);
+
+      const idsByTable: Record<string, string[]> = {
+        sale_items: collectIds(this.data.saleItems),
+        sales: collectIds(this.data.sales),
+        cash_movements: collectIds(this.data.cashMovements),
+        cash_sessions: collectIds(this.data.cashSessions),
+        supplier_visit_items: collectIds(this.data.visitItems),
+        supplier_replacements: collectIds(this.data.replacements),
+        supplier_incidents: collectIds(this.data.incidents),
+        supplier_returns: collectIds(this.data.returns),
+        supplier_exchanges: collectIds(this.data.exchanges),
+        supplier_visits: collectIds(this.data.visits),
+        purchase_orders: collectIds(this.data.purchaseOrders),
+        inventory_movements: collectIds(this.data.movements),
+        electronic_documents: collectIds(this.data.electronicDocs),
+        internal_documents: collectIds(this.data.internalDocs),
+        products: collectIds(this.data.products),
+        suppliers: collectIds(this.data.suppliers),
+        customers: this.data.customers
+          .filter(
+            (c) =>
+              this.belongsToStore(c, storeId) &&
+              c.identification_type !== 'consumidor_final' &&
+              c.identification_number !== '9999999999999'
+          )
+          .map((c) => c.id),
+        email_queue: collectIds(this.data.emailQueue),
+        notifications: collectIds(this.data.notifications),
+        audit_logs: collectIds(this.data.auditLogs),
+      };
+
+      const clearedCount = Object.values(idsByTable).reduce((acc, list) => acc + list.length, 0);
+
+      // Limpiar pendingSyncIds de registros borrados
+      for (const ids of Object.values(idsByTable)) {
+        for (const id of ids) {
+          this.pendingSyncIds.delete(id);
+        }
+      }
+      this.savePendingSyncIds();
+
+      // Eliminar todos los datos operativos de esta tienda dejando el sistema 100% en 0
+      const keepOtherStores = <T extends { store_id?: string }>(arr: T[]) =>
+        arr.filter((x) => !this.belongsToStore(x, storeId));
+
+      this.data.saleItems = keepOtherStores(this.data.saleItems);
+      this.data.sales = keepOtherStores(this.data.sales);
+      this.data.cashMovements = keepOtherStores(this.data.cashMovements);
+      this.data.cashSessions = keepOtherStores(this.data.cashSessions);
+      this.data.visitItems = keepOtherStores(this.data.visitItems);
+      this.data.replacements = keepOtherStores(this.data.replacements);
+      this.data.incidents = keepOtherStores(this.data.incidents);
+      this.data.returns = keepOtherStores(this.data.returns);
+      this.data.exchanges = keepOtherStores(this.data.exchanges);
+      this.data.visits = keepOtherStores(this.data.visits);
+      this.data.purchaseOrders = keepOtherStores(this.data.purchaseOrders);
+      this.data.movements = keepOtherStores(this.data.movements);
+      this.data.electronicDocs = keepOtherStores(this.data.electronicDocs);
+      this.data.internalDocs = keepOtherStores(this.data.internalDocs);
+      this.data.products = keepOtherStores(this.data.products);
+      this.data.suppliers = keepOtherStores(this.data.suppliers);
+      this.data.emailQueue = keepOtherStores(this.data.emailQueue);
+      this.data.notifications = keepOtherStores(this.data.notifications);
+      this.data.auditLogs = keepOtherStores(this.data.auditLogs);
+      this.data.customers = [
+        ...keepOtherStores(this.data.customers),
+        this.createConsumidorFinalForStore(storeId),
+      ];
+
+      // Actualizar identidad comercial de la tienda si el usuario ingresó nuevos datos
+      if (options && (options.newStoreName?.trim() || options.newRuc?.trim() || options.newTradeName?.trim())) {
+        const currentStore = this.data.stores.find((s) => s.id === storeId);
+        const currentSettings = this.storeSettings[storeId] || { ...this.data.settings, store_id: storeId };
+        const updatedName = options.newStoreName?.trim() || currentSettings.store_name;
+        const updatedTrade = options.newTradeName?.trim() || options.newStoreName?.trim()?.toUpperCase() || currentSettings.trade_name;
+        const updatedRuc = options.newRuc?.trim() || currentSettings.ruc;
+        const updatedAddress = options.newAddress?.trim() || currentSettings.address;
+        const updatedPhone = options.newPhone?.trim() || currentSettings.phone;
+        const updatedEmail = options.newEmail?.trim() || currentSettings.email;
+
+        if (currentStore) {
+          currentStore.name = updatedName;
+          currentStore.trade_name = updatedTrade;
+          currentStore.ruc = updatedRuc;
+          currentStore.address = updatedAddress;
+          currentStore.phone = updatedPhone;
+          currentStore.email = updatedEmail;
+          this.data.stores = [...this.data.stores];
+        }
+
+        const updatedSettings: SystemSettings = {
+          ...currentSettings,
+          store_id: storeId,
+          store_name: updatedName,
+          trade_name: updatedTrade,
+          ruc: updatedRuc,
+          address: updatedAddress,
+          phone: updatedPhone,
+          email: updatedEmail,
+        };
+        this.storeSettings[storeId] = updatedSettings;
+        if (storeId === this.activeStoreId) {
+          this.data.settings = { ...updatedSettings };
+        }
+        if (currentStore) {
+          await this.upsertStoreToSupabase(currentStore, updatedSettings);
+        }
+      }
+
+      this.persist();
+
+      // Ejecutar borrado limpio en Supabase en orden respetando llaves foráneas (hijos -> padres)
+      if (isSupabaseConfigured && supabase) {
+        const sb = supabase;
+        const tablesInDeleteOrder: Array<{ table: string; preserveConsumidorFinal?: boolean }> = [
+          { table: 'sale_items' },
+          { table: 'electronic_documents' },
+          { table: 'internal_documents' },
+          { table: 'sales' },
+          { table: 'cash_movements' },
+          { table: 'cash_sessions' },
+          { table: 'supplier_visit_items' },
+          { table: 'supplier_return_items' },
+          { table: 'supplier_exchange_items' },
+          { table: 'supplier_replacements' },
+          { table: 'supplier_incidents' },
+          { table: 'supplier_returns' },
+          { table: 'supplier_exchanges' },
+          { table: 'supplier_visits' },
+          { table: 'purchase_order_items' },
+          { table: 'purchase_orders' },
+          { table: 'inventory_movements' },
+          { table: 'product_supplier_codes' },
+          { table: 'supplier_contacts' },
+          { table: 'supplier_agreements' },
+          { table: 'products' },
+          { table: 'suppliers' },
+          { table: 'customers', preserveConsumidorFinal: true },
+          { table: 'email_queue' },
+          { table: 'notifications' },
+          { table: 'audit_logs' },
+        ];
+
+        for (const entry of tablesInDeleteOrder) {
+          let delByStore = sb.from(entry.table).delete().eq('store_id', storeId);
+          if (entry.preserveConsumidorFinal) {
+            delByStore = delByStore.neq('identification_number', '9999999999999');
+          }
+          const res = await this.execSupabaseResult(`Supabase reset ${entry.table}`, delByStore);
+
+          if (res.ok) {
+            if (storeId === DEFAULT_STORE_ID) {
+              let delNull = sb.from(entry.table).delete().is('store_id', null);
+              if (entry.preserveConsumidorFinal) {
+                delNull = delNull.neq('identification_number', '9999999999999');
+              }
+              await this.execSupabaseResult(`Supabase reset ${entry.table} legacy null`, delNull);
+            }
+          } else if (isColumnMissingError(res.error)) {
+            if (storeId === DEFAULT_STORE_ID) {
+              let delAll = sb.from(entry.table).delete().neq('id', '00000000-0000-0000-0000-000000000000');
+              if (entry.preserveConsumidorFinal) {
+                delAll = delAll.neq('identification_number', '9999999999999');
+              }
+              await this.execSupabaseResult(`Supabase reset ${entry.table} full`, delAll);
+            } else {
+              const targetIds = idsByTable[entry.table] || [];
+              if (targetIds.length > 0) {
+                await this.execSupabaseResult(
+                  `Supabase reset ${entry.table} by ids`,
+                  sb.from(entry.table).delete().in('id', targetIds)
+                );
+              }
+            }
+          }
+        }
+      }
+
+      return { clearedCount };
+    } finally {
+      this.isResetting = false;
+    }
+  }
+
+  public async deleteStore(
+    targetStoreId: string,
+    options?: { deleteAssignedUsers?: boolean },
+    actorId: string = 'd0000000-0000-0000-0000-000000000001',
+    actorName: string = 'Administrador'
+  ): Promise<{ deletedUsersCount: number }> {
+    const targetStore = this.data.stores.find((s) => s.id === targetStoreId);
+    if (!targetStore) {
+      throw new Error('Organización / tienda no encontrada.');
+    }
+    if (targetStore.id === DEFAULT_STORE_ID || targetStore.code === 'MATRIZ-001') {
+      throw new Error('No se puede eliminar la organización principal Matriz (MATRIZ-001).');
+    }
+
+    const deleteAssignedUsers = options?.deleteAssignedUsers ?? true;
+
+    // 1. Limpiar todos los datos operativos de esta organización (local + Supabase)
+    await this.resetStoreData(targetStoreId, undefined, actorId, actorName);
+
+    // 2. Eliminar también su cliente Consumidor Final en memoria y en Supabase
+    this.data.customers = this.data.customers.filter((c) => !this.belongsToStore(c, targetStoreId));
+
+    // 3. Manejar usuarios asignados exclusivamente a esta organización
+    const assignedUsers = this.data.profiles.filter(
+      (p) => p.store_id === targetStoreId && p.id !== actorId
+    );
+    let deletedUsersCount = 0;
+
+    if (deleteAssignedUsers) {
+      for (const prof of assignedUsers) {
+        await this.deleteProfile(prof.id, { id: actorId, name: actorName });
+        deletedUsersCount += 1;
+      }
+    } else {
+      for (const prof of assignedUsers) {
+        prof.store_id = DEFAULT_STORE_ID;
+        prof.store_name = DEFAULT_STORE.name;
+        if (isSupabaseConfigured && supabase) {
+          await this.execSupabase(
+            'Supabase reassign profile on store delete',
+            supabase.from('profiles').update({ store_id: DEFAULT_STORE_ID }).eq('id', prof.id)
+          );
+        }
+      }
+    }
+
+    // 4. Remover tienda y su configuración del estado local y marcarla como eliminada
+    this.markStoreDeleted(targetStoreId);
+    this.data.stores = this.data.stores.filter((s) => s.id !== targetStoreId);
+    delete this.storeSettings[targetStoreId];
+
+    // 5. Si estábamos inspeccionando la tienda eliminada, regresar a la Matriz
+    if (this.activeStoreId === targetStoreId) {
+      this.activeStoreId = DEFAULT_STORE_ID;
+      this.data.activeStoreId = DEFAULT_STORE_ID;
+      this.ensureStoreResources(DEFAULT_STORE_ID);
+      this.data.settings = { ...this.storeSettings[DEFAULT_STORE_ID] };
+      this.saveActiveStoreId(DEFAULT_STORE_ID);
+    }
+
+    // 6. Eliminar registros de la tienda en Supabase (customers residuales, system_settings y stores)
+    if (isSupabaseConfigured && supabase) {
+      const sb = supabase;
+      await this.execSupabase('Supabase delete store customers', sb.from('customers').delete().eq('store_id', targetStoreId));
+      await this.execSupabase('Supabase delete store settings', sb.from('system_settings').delete().eq('store_id', targetStoreId));
+      await this.execSupabase('Supabase delete store row', sb.from('stores').delete().eq('id', targetStoreId));
+    }
+
+    this.addAuditLog(
+      actorId,
+      actorName,
+      'ELIMINACION_ORGANIZACION',
+      'Organizaciones & Tiendas',
+      targetStore.code,
+      `Organización eliminada permanentemente: ${targetStore.name} (${targetStore.ruc}). Usuarios eliminados: ${deletedUsersCount}`
+    );
+    this.persist();
+    return { deletedUsersCount };
   }
 
   // --- GESTIÓN DE PERFILES Y USUARIOS ---
@@ -1386,6 +2262,7 @@ class DatabaseEngine {
     role: UserRole;
     phone?: string;
     password?: string;
+    store_id?: string;
   }): Promise<{ success: boolean; user?: UserProfile; error?: string }> {
     const emailClean = profileData.email.trim().toLowerCase();
     const existing = this.data.profiles.find((p) => p.email.toLowerCase() === emailClean);
@@ -1393,10 +2270,36 @@ class DatabaseEngine {
       return { success: false, error: 'Ya existe un usuario con ese correo electrónico.' };
     }
 
+    const targetStoreId = profileData.store_id || this.activeStoreId || DEFAULT_STORE_ID;
+    this.ensureStoreResources(targetStoreId);
+    const targetStore = this.getStoreById(targetStoreId);
+
     let assignedId = generateUUID();
 
     if (isSupabaseConfigured && supabase) {
       try {
+        // Asegurar que la organización / tienda exista en Supabase antes del upsert de profiles
+        if (targetStore) {
+          await this.upsertStoreToSupabase(
+            targetStore,
+            this.storeSettings[targetStoreId] || this.buildSettingsFromStore(targetStore)
+          );
+        }
+
+        // Guardar la sesión actual del admin para que signUp no sobrescriba su sesión activa
+        let previousSession: { access_token: string; refresh_token: string } | null = null;
+        try {
+          const { data: currSess } = await supabase.auth.getSession();
+          if (currSess?.session?.access_token && currSess?.session?.refresh_token) {
+            previousSession = {
+              access_token: currSess.session.access_token,
+              refresh_token: currSess.session.refresh_token,
+            };
+          }
+        } catch {
+          // Ignorar
+        }
+
         if (profileData.password) {
           const { data: authData, error: authErr } = await supabase.auth.signUp({
             email: emailClean,
@@ -1406,6 +2309,7 @@ class DatabaseEngine {
                 full_name: profileData.full_name,
                 role: profileData.role,
                 phone: profileData.phone || '',
+                store_id: targetStoreId,
               },
             },
           });
@@ -1414,19 +2318,40 @@ class DatabaseEngine {
           } else if (authErr) {
             console.warn('Supabase signUp notice:', authErr.message);
           }
+
+          if (previousSession) {
+            try {
+              await supabase.auth.setSession(previousSession);
+            } catch {
+              // Ignorar
+            }
+          }
         }
 
-        const { data: upsertData, error: upsertErr } = await supabase.from('profiles').upsert({
+        const profilePayload: Record<string, any> = {
           id: assignedId,
           email: emailClean,
           full_name: profileData.full_name,
           role: profileData.role,
+          store_id: targetStoreId,
           phone: profileData.phone || '',
           is_active: true,
           updated_at: new Date().toISOString(),
-        }).select().maybeSingle();
+        };
 
-        if (!upsertErr && upsertData?.id) {
+        const { data: upsertData, error: upsertErr } = await supabase
+          .from('profiles')
+          .upsert(profilePayload)
+          .select()
+          .maybeSingle();
+
+        if (upsertErr && (isColumnMissingError(upsertErr) || upsertErr.code === '23503')) {
+          const { store_id: _omit, ...fallbackPayload } = profilePayload;
+          const retry = await supabase.from('profiles').upsert(fallbackPayload).select().maybeSingle();
+          if (!retry.error && retry.data?.id) {
+            assignedId = retry.data.id;
+          }
+        } else if (!upsertErr && upsertData?.id) {
           assignedId = upsertData.id;
         }
       } catch (err) {
@@ -1439,13 +2364,15 @@ class DatabaseEngine {
       email: emailClean,
       full_name: profileData.full_name,
       role: profileData.role,
+      store_id: targetStoreId,
+      store_name: targetStore?.name || DEFAULT_STORE.name,
       is_active: true,
       phone: profileData.phone || '',
       created_at: new Date().toISOString(),
     };
 
     this.unmarkProfileDeleted(newUser.id);
-    this.data.profiles.push(newUser);
+    this.data.profiles = [...this.data.profiles, newUser];
     this.persist();
 
     this.addAuditLog(
@@ -1454,10 +2381,48 @@ class DatabaseEngine {
       'CREACION_USUARIO',
       'Usuarios & Permisos',
       newUser.id,
-      `Nuevo usuario creado: ${newUser.full_name} (${newUser.email}) con rol ${newUser.role}`
+      `Nuevo usuario creado: ${newUser.full_name} (${newUser.email}) con rol ${newUser.role} en ${targetStore?.name || 'Matriz'}`
     );
 
     return { success: true, user: newUser };
+  }
+
+  public async updateProfileStore(
+    userId: string,
+    storeId: string,
+    adminUser?: { id: string; name: string }
+  ): Promise<boolean> {
+    const target = this.data.profiles.find((p) => p.id === userId);
+    if (!target) return false;
+    this.ensureStoreResources(storeId);
+    const store = this.getStoreById(storeId);
+    target.store_id = storeId;
+    target.store_name = store?.name || DEFAULT_STORE.name;
+    this.data.profiles = [...this.data.profiles];
+
+    if (isSupabaseConfigured && supabase) {
+      if (store) {
+        await this.upsertStoreToSupabase(store, this.storeSettings[storeId] || this.buildSettingsFromStore(store));
+      }
+      await this.execSupabase(
+        'Supabase profile store_id update',
+        supabase
+          .from('profiles')
+          .update({ store_id: storeId, updated_at: new Date().toISOString() })
+          .eq('id', userId)
+      );
+    }
+
+    this.addAuditLog(
+      adminUser?.id || 'd0000000-0000-0000-0000-000000000001',
+      adminUser?.name || 'Administrador',
+      'ASIGNACION_ORGANIZACION_USUARIO',
+      'Usuarios & Permisos',
+      userId,
+      `Usuario ${target.full_name} asignado a organización: ${store?.name || storeId}`
+    );
+    this.persist();
+    return true;
   }
 
   public async updateProfileStatus(
@@ -1577,6 +2542,7 @@ class DatabaseEngine {
   ) {
     const log: AuditLog = {
       id: generateUUID(),
+      store_id: this.activeStoreId,
       user_id: userId,
       user_name: userName,
       action,
@@ -1591,9 +2557,9 @@ class DatabaseEngine {
     this.data.auditLogs.unshift(log);
 
     if (isSupabaseConfigured && supabase) {
-      void this.execSupabase(
-        'Supabase audit log insert error',
-        supabase.from('audit_logs').insert({
+      void this.insertSupabaseTenantRow(
+        'audit_logs',
+        {
           id: log.id,
           user_id: userId && userId.length > 20 ? userId : null,
           user_name: userName,
@@ -1604,7 +2570,9 @@ class DatabaseEngine {
           previous_values: prev || null,
           new_values: next || null,
           ip_address: '127.0.0.1',
-        })
+        },
+        this.activeStoreId,
+        log.id
       );
     }
 
@@ -1619,9 +2587,11 @@ class DatabaseEngine {
     userName: string
   ): Promise<Product> {
     const id = generateUUID();
+    const storeId = productData.store_id || this.activeStoreId;
     const newProduct: Product = {
       ...productData,
       id,
+      store_id: storeId,
       current_stock: 0,
       reserved_stock: 0,
       quarantine_stock: 0,
@@ -1631,9 +2601,9 @@ class DatabaseEngine {
     };
 
     if (isSupabaseConfigured && supabase) {
-      await this.execSupabase(
-        'Supabase product insert error',
-        supabase.from('products').insert({
+      await this.insertSupabaseTenantRow(
+        'products',
+        {
           id: newProduct.id,
           internal_code: newProduct.internal_code,
           sku: newProduct.sku || null,
@@ -1659,7 +2629,9 @@ class DatabaseEngine {
           location: newProduct.location || null,
           main_supplier_id: isValidUUID(newProduct.main_supplier_id) ? newProduct.main_supplier_id : null,
           is_active: true,
-        })
+        },
+        storeId,
+        newProduct.id
       );
     }
 
@@ -1828,9 +2800,12 @@ class DatabaseEngine {
     product.avg_cost = newAvgCost;
     product.updated_at = new Date().toISOString();
 
-    const movementNumber = `MOV-${new Date().getFullYear()}-${String(this.data.movements.length + 1).padStart(4, '0')}`;
+    const storeId = product.store_id || this.activeStoreId;
+    const storeMovsCount = this.data.movements.filter((m) => this.belongsToStore(m, storeId)).length;
+    const movementNumber = `MOV-${new Date().getFullYear()}-${String(storeMovsCount + 1).padStart(4, '0')}`;
     const movement: InventoryMovement = {
       id: generateUUID(),
+      store_id: storeId,
       movement_number: movementNumber,
       product_id: product.id,
       product_name: product.name,
@@ -1856,37 +2831,41 @@ class DatabaseEngine {
     };
 
     if (isSupabaseConfigured && supabase) {
-      const { error: movErr } = await supabase.from('inventory_movements').insert({
-        id: movement.id,
-        movement_number: movement.movement_number,
-        product_id: movement.product_id,
-        product_name: movement.product_name,
-        movement_type: movement.movement_type,
-        quantity_in: movement.quantity_in,
-        quantity_out: movement.quantity_out,
-        previous_stock: movement.previous_stock,
-        new_stock: movement.new_stock,
-        unit_cost: movement.unit_cost,
-        total_cost: movement.total_cost,
-        doc_type: movement.doc_type || null,
-        doc_id: movement.doc_id || null,
-        doc_number: movement.doc_number || null,
-        supplier_id: movement.supplier_id && movement.supplier_id.length > 20 ? movement.supplier_id : null,
-        user_id: movement.user_id && movement.user_id.length > 20 ? movement.user_id : null,
-        user_name: movement.user_name || null,
-        reason: movement.reason,
-        is_reversal: movement.is_reversal
-      });
+      await this.insertSupabaseTenantRow(
+        'inventory_movements',
+        {
+          id: movement.id,
+          movement_number: movement.movement_number,
+          product_id: movement.product_id,
+          product_name: movement.product_name,
+          movement_type: movement.movement_type,
+          quantity_in: movement.quantity_in,
+          quantity_out: movement.quantity_out,
+          previous_stock: movement.previous_stock,
+          new_stock: movement.new_stock,
+          unit_cost: movement.unit_cost,
+          total_cost: movement.total_cost,
+          doc_type: movement.doc_type || null,
+          doc_id: movement.doc_id || null,
+          doc_number: movement.doc_number || null,
+          supplier_id: movement.supplier_id && movement.supplier_id.length > 20 ? movement.supplier_id : null,
+          user_id: movement.user_id && movement.user_id.length > 20 ? movement.user_id : null,
+          user_name: movement.user_name || null,
+          reason: movement.reason,
+          is_reversal: movement.is_reversal,
+        },
+        storeId,
+        movement.id
+      );
 
-      if (movErr) {
-        console.warn('Supabase kardex insert error:', movErr);
-      }
-
-      await supabase.from('products').update({
-        current_stock: newStock,
-        avg_cost: newAvgCost,
-        updated_at: new Date().toISOString()
-      }).eq('id', product.id);
+      await this.execSupabase(
+        'Supabase product stock update',
+        supabase.from('products').update({
+          current_stock: newStock,
+          avg_cost: newAvgCost,
+          updated_at: new Date().toISOString(),
+        }).eq('id', product.id)
+      );
     }
 
     product.current_stock = newStock;
@@ -1904,12 +2883,14 @@ class DatabaseEngine {
 
 
   private triggerLowStockNotification(product: Product) {
+    const storeId = product.store_id || this.activeStoreId;
     const existing = this.data.notifications.find(
-      (n) => n.title.includes('Stock Crítico') && n.message.includes(product.name) && !n.is_read
+      (n) => this.belongsToStore(n, storeId) && n.title.includes('Stock') && n.message.includes(product.name) && !n.is_read
     );
     if (!existing) {
       this.data.notifications.unshift({
         id: generateUUID(),
+        store_id: storeId,
         title: `Alerta: Stock Bajo en ${product.name}`,
         message: `El producto "${product.name}" tiene ${product.current_stock} ${product.unit_of_measure} (mínimo: ${product.min_stock}).`,
         type: 'warning',
@@ -1927,6 +2908,7 @@ class DatabaseEngine {
     const encodedNotes = encodeVisitNotesWithMeta(visit.notes, visit);
 
     const modernPayload: Record<string, any> = {
+      store_id: visit.store_id || this.activeStoreId,
       visit_number: visit.visit_number,
       supplier_id: visit.supplier_id,
       sales_rep_name: visit.sales_rep_name,
@@ -2193,7 +3175,7 @@ class DatabaseEngine {
     const nowIso = new Date().toISOString();
     const visitNumber = this.getNextSequenceNumber(
       'VIS',
-      this.data.visits.map((v) => v.visit_number)
+      this.data.visits.filter((v) => this.belongsToActiveStore(v)).map((v) => v.visit_number)
     );
     const invoiceAmount = Math.max(0, Number(visitData.invoice_amount || 0));
     const paymentAmount = Math.max(0, Number(visitData.payment_amount || 0));
@@ -2207,6 +3189,7 @@ class DatabaseEngine {
 
     const newVisit: SupplierVisit = {
       id: generateUUID(),
+      store_id: this.activeStoreId,
       visit_number: visitNumber,
       supplier_id: visitData.supplier_id,
       sales_rep_name: visitData.sales_rep_name.trim(),
@@ -2240,7 +3223,7 @@ class DatabaseEngine {
 
     // Registrar egreso opcional en turno de caja abierto si se pagó en efectivo
     if (visitData.register_cash_outflow && paymentAmount > 0 && paymentMethod === 'efectivo') {
-      const openSession = this.data.cashSessions.find((s) => s.status === 'abierta');
+      const openSession = this.data.cashSessions.find((s) => s.status === 'abierta' && this.belongsToActiveStore(s));
       const supplier = this.data.suppliers.find((s) => s.id === newVisit.supplier_id);
       if (openSession && openSession.expected_cash >= paymentAmount) {
         try {
@@ -2431,6 +3414,7 @@ class DatabaseEngine {
 
     const newItem: SupplierVisitItem = {
       id: generateUUID(),
+      store_id: visit.store_id || this.activeStoreId,
       visit_id: visitId,
       product_id: itemData.productId,
       product_name: product.name,
@@ -2635,6 +3619,7 @@ class DatabaseEngine {
 
     const incident: SupplierIncident = {
       id: generateUUID(),
+      store_id: this.activeStoreId,
       incident_number: incidentNumber,
       visit_id: params.visit_id,
       supplier_id: params.supplier_id,
@@ -2708,6 +3693,7 @@ class DatabaseEngine {
 
     this.data.notifications.unshift({
       id: generateUUID(),
+      store_id: this.activeStoreId,
       title: `Incidencia Registrada: ${incidentNumber}`,
       message: `Se reportaron ${params.affected_qty} unidades en mal estado de "${product?.name || 'Producto'}".${params.schedule_replacement ? ' Reposición agendada.' : ' Requiere seguimiento con proveedor.'}`,
       type: 'danger',
@@ -2742,6 +3728,7 @@ class DatabaseEngine {
 
     const returnRecord: SupplierReturn = {
       id: returnId,
+      store_id: this.activeStoreId,
       return_number: returnNumber,
       visit_id: params.visitId,
       supplier_id: params.supplierId,
@@ -2883,6 +3870,7 @@ class DatabaseEngine {
 
     const exchange: SupplierExchange = {
       id: exchangeId,
+      store_id: this.activeStoreId,
       exchange_number: exchangeNumber,
       visit_id: params.visitId,
       supplier_id: params.supplierId,
@@ -3019,6 +4007,7 @@ class DatabaseEngine {
 
     const replacement: SupplierReplacement = {
       id: generateUUID(),
+      store_id: this.activeStoreId,
       replacement_number: replacementNumber,
       origin_visit_id: params.originVisitId,
       origin_incident_id: params.originIncidentId,
@@ -3263,15 +4252,18 @@ class DatabaseEngine {
     userId: string,
     userName: string
   ): Promise<Sale> {
-    const customer = this.data.customers.find(
+    const storeId = this.activeStoreId;
+    const storeCustomers = this.data.customers.filter((c) => this.belongsToStore(c, storeId));
+    const customer = storeCustomers.find(
       (c) => c.id === params.customerId || (params.customerId === 'cust-cf' && (c.id === 'cust-cf' || c.identification_type === 'consumidor_final'))
-    ) || (params.customerId === 'cust-cf' ? this.data.customers[0] : null);
+    ) || (params.customerId === 'cust-cf' ? storeCustomers[0] : this.data.customers.find((c) => c.id === params.customerId) || null);
     if (!customer) throw new Error('Cliente no encontrado');
 
     for (const item of params.items) {
       const prod = this.data.products.find((p) => p.id === item.productId);
       if (!prod) throw new Error(`Producto ${item.productId} no existe`);
-      if (!this.data.settings.allow_negative_stock && prod.current_stock < item.quantity) {
+      const activeSettings = this.storeSettings[storeId] || this.data.settings;
+      if (!activeSettings.allow_negative_stock && prod.current_stock < item.quantity) {
         throw new Error(`Stock insuficiente para "${prod.name}". Disponible: ${prod.current_stock}, Solicitado: ${item.quantity}`);
       }
     }
@@ -3283,9 +4275,10 @@ class DatabaseEngine {
 
     const saleItems: SaleItem[] = [];
     const saleId = generateUUID();
-    const saleCount = this.data.sales.length + 1;
+    const saleCount = this.data.sales.filter((s) => this.belongsToStore(s, storeId)).length + 1;
+    const activeSettings = this.storeSettings[storeId] || this.data.settings;
     const saleNumber = `VTA-${new Date().getFullYear()}-${String(saleCount).padStart(5, '0')}`;
-    const internalDocNumber = `TKT-${this.data.settings.establishment_code}-${String(saleCount).padStart(6, '0')}`;
+    const internalDocNumber = `TKT-${activeSettings.establishment_code}-${String(saleCount).padStart(6, '0')}`;
 
     for (const item of params.items) {
       const prod = this.data.products.find((p) => p.id === item.productId)!;
@@ -3308,6 +4301,7 @@ class DatabaseEngine {
 
       saleItems.push({
         id: generateUUID(),
+        store_id: storeId,
         sale_id: saleId,
         product_id: prod.id,
         product_name: prod.name,
@@ -3334,6 +4328,7 @@ class DatabaseEngine {
 
     const newSale: Sale = {
       id: saleId,
+      store_id: storeId,
       sale_number: saleNumber,
       session_id: params.sessionId,
       customer_id: customer.id,
@@ -3357,9 +4352,9 @@ class DatabaseEngine {
     };
 
     if (isSupabaseConfigured && supabase) {
-      await this.execSupabase(
-        'Supabase sale insert error',
-        supabase.from('sales').insert({
+      await this.insertSupabaseTenantRow(
+        'sales',
+        {
           id: newSale.id,
           sale_number: newSale.sale_number,
           customer_id: newSale.customer_id && newSale.customer_id.length > 20 ? newSale.customer_id : null,
@@ -3377,27 +4372,34 @@ class DatabaseEngine {
           change_given: newSale.change_given,
           status: 'completada',
           internal_doc_number: newSale.internal_doc_number,
-        })
+        },
+        storeId,
+        newSale.id
       );
 
-      const itemsToInsert = saleItems.map((si) => ({
-        id: si.id,
-        sale_id: saleId,
-        product_id: si.product_id && si.product_id.length > 20 ? si.product_id : null,
-        product_name: si.product_name,
-        product_barcode: si.product_barcode || null,
-        quantity: si.quantity,
-        unit_cost: si.unit_cost,
-        unit_price: si.unit_price,
-        discount_percent: si.discount_percent,
-        discount_amount: si.discount_amount,
-        iva_rate: si.iva_rate,
-        subtotal: si.subtotal,
-        iva_amount: si.iva_amount,
-        total: si.total,
-      }));
-
-      await this.execSupabase('Supabase sale_items insert error', supabase.from('sale_items').insert(itemsToInsert));
+      for (const si of saleItems) {
+        await this.insertSupabaseTenantRow(
+          'sale_items',
+          {
+            id: si.id,
+            sale_id: saleId,
+            product_id: si.product_id && si.product_id.length > 20 ? si.product_id : null,
+            product_name: si.product_name,
+            product_barcode: si.product_barcode || null,
+            quantity: si.quantity,
+            unit_cost: si.unit_cost,
+            unit_price: si.unit_price,
+            discount_percent: si.discount_percent,
+            discount_amount: si.discount_amount,
+            iva_rate: si.iva_rate,
+            subtotal: si.subtotal,
+            iva_amount: si.iva_amount,
+            total: si.total,
+          },
+          storeId,
+          si.id
+        );
+      }
     }
 
     this.data.sales = [newSale, ...this.data.sales];
@@ -3464,6 +4466,7 @@ class DatabaseEngine {
 
     const internalDoc: InternalDocument = {
       id: generateUUID(),
+      store_id: storeId,
       doc_number: internalDocNumber,
       doc_type: 'comprobante_venta_interno',
       reference_id: newSale.id,
@@ -3565,20 +4568,24 @@ class DatabaseEngine {
     userId: string,
     userName: string
   ): CashSession {
+    const storeId = this.activeStoreId;
     const safeFloat = Math.max(0, Number(toSafeNumber(openingFloat, 0).toFixed(2)));
-    const activeSession = this.data.cashSessions.find((s) => s.user_id === userId && s.status === 'abierta');
+    const activeSession = this.data.cashSessions.find(
+      (s) => s.user_id === userId && s.status === 'abierta' && this.belongsToStore(s, storeId)
+    );
     if (activeSession) {
       throw new Error(`El usuario ya tiene un turno abierto (${activeSession.session_number})`);
     }
 
     const sessionNumber = this.getNextSequenceNumber(
       'TUR',
-      this.data.cashSessions.map((s) => s.session_number)
+      this.data.cashSessions.filter((s) => this.belongsToStore(s, storeId)).map((s) => s.session_number)
     );
     const nowIso = new Date().toISOString();
 
     const newSession: CashSession = {
       id: generateUUID(),
+      store_id: storeId,
       session_number: sessionNumber,
       cash_register_id: registerCode || 'CAJA-01',
       user_id: userId,
@@ -3604,10 +4611,10 @@ class DatabaseEngine {
       const sb = supabase;
       const actorId = this.resolveValidProfileId(userId);
       void (async () => {
-        // Intento 1: esquema unificado (setup_erp_pos_ecuador.sql)
-        const res1 = await this.execSupabaseResult(
-          'Supabase cash session insert',
-          sb.from('cash_sessions').insert({
+        // Intento 1: esquema unificado (setup_erp_pos_ecuador.sql) con soporte multi-tienda
+        const res1 = await this.insertSupabaseTenantRow(
+          'cash_sessions',
+          {
             id: newSession.id,
             session_number: newSession.session_number,
             cashier_user_id: actorId,
@@ -3618,12 +4625,11 @@ class DatabaseEngine {
             expected_cash: safeFloat,
             status: 'abierta',
             notes: notes || null,
-          })
+          },
+          storeId,
+          newSession.id
         );
-        if (res1.ok) {
-          this.clearPendingSync(newSession.id);
-          return;
-        }
+        if (res1.ok) return;
         // Intento 2: esquema extendido (20261022_initial_schema.sql)
         if (isColumnMissingError(res1.error)) {
           let resolvedRegisterId: string | null = isValidUUID(newSession.cash_register_id)
@@ -3658,13 +4664,7 @@ class DatabaseEngine {
           if (resolvedRegisterId) {
             payload2.cash_register_id = resolvedRegisterId;
           }
-          const res2 = await this.execSupabaseResult(
-            'Supabase cash session insert fallback',
-            sb.from('cash_sessions').insert(payload2)
-          );
-          if (res2.ok) {
-            this.clearPendingSync(newSession.id);
-          }
+          await this.insertSupabaseTenantRow('cash_sessions', payload2, storeId, newSession.id);
         }
       })();
     }
@@ -3704,6 +4704,7 @@ class DatabaseEngine {
 
     const movement: CashMovement = {
       id: generateUUID(),
+      store_id: session.store_id || this.activeStoreId,
       session_id: sessionId,
       movement_type: type,
       amount: safeAmount,
@@ -3721,10 +4722,11 @@ class DatabaseEngine {
     if (isSupabaseConfigured && supabase) {
       const sb = supabase;
       const actorId = this.resolveValidProfileId(userId);
+      const movStoreId = session.store_id || this.activeStoreId;
       void (async () => {
-        const movRes = await this.execSupabaseResult(
-          'Supabase cash movement insert',
-          sb.from('cash_movements').insert({
+        const movRes = await this.insertSupabaseTenantRow(
+          'cash_movements',
+          {
             id: movement.id,
             session_id: sessionId,
             movement_type: type,
@@ -3732,22 +4734,23 @@ class DatabaseEngine {
             reason: movement.reason,
             authorized_by: actorId,
             receipt_doc_ref: movement.receipt_doc_ref,
-          })
+          },
+          movStoreId,
+          movement.id
         );
-        if (movRes.ok) {
-          this.clearPendingSync(movement.id);
-        } else if (isColumnMissingError(movRes.error)) {
-          const movFallback = await this.execSupabaseResult(
-            'Supabase cash movement insert fallback',
-            sb.from('cash_movements').insert({
+        if (!movRes.ok && isColumnMissingError(movRes.error)) {
+          await this.insertSupabaseTenantRow(
+            'cash_movements',
+            {
               id: movement.id,
               session_id: sessionId,
               type,
               amount: movement.amount,
               reason: movement.reason,
-            })
+            },
+            movStoreId,
+            movement.id
           );
-          if (movFallback.ok) this.clearPendingSync(movement.id);
         }
 
         const sessRes = await this.execSupabaseResult(
@@ -3861,6 +4864,7 @@ class DatabaseEngine {
     if (!doc.id || doc.id.startsWith('sri-')) {
       doc.id = generateUUID();
     }
+    doc.store_id = doc.store_id || this.activeStoreId;
     this.data.electronicDocs.unshift(doc);
 
     if (isSupabaseConfigured && supabase) {
@@ -3923,18 +4927,20 @@ class DatabaseEngine {
   // --- CLIENTES EN SUPABASE ---
   public async createCustomer(custData: Omit<Customer, 'id' | 'created_at' | 'total_purchases_count' | 'total_spent'>): Promise<Customer> {
     const id = generateUUID();
+    const storeId = custData.store_id || this.activeStoreId;
     const newCust: Customer = {
       ...custData,
       id,
+      store_id: storeId,
       total_purchases_count: 0,
       total_spent: 0,
       created_at: new Date().toISOString(),
     };
 
     if (isSupabaseConfigured && supabase) {
-      await this.execSupabase(
-        'Supabase customer insert error',
-        supabase.from('customers').insert({
+      await this.insertSupabaseTenantRow(
+        'customers',
+        {
           id: newCust.id,
           identification_type: newCust.identification_type,
           identification_number: newCust.identification_number,
@@ -3945,7 +4951,9 @@ class DatabaseEngine {
           is_active: newCust.is_active ?? true,
           total_purchases_count: 0,
           total_spent: 0,
-        })
+        },
+        storeId,
+        newCust.id
       );
     }
 
@@ -3979,16 +4987,18 @@ class DatabaseEngine {
   // --- PROVEEDORES EN SUPABASE ---
   public async createSupplier(supplierData: Omit<Supplier, 'id' | 'created_at'>): Promise<Supplier> {
     const id = generateUUID();
+    const storeId = supplierData.store_id || this.activeStoreId;
     const newSup: Supplier = {
       ...supplierData,
       id,
+      store_id: storeId,
       created_at: new Date().toISOString(),
     };
 
     if (isSupabaseConfigured && supabase) {
-      await this.execSupabase(
-        'Supabase supplier insert error',
-        supabase.from('suppliers').insert({
+      await this.insertSupabaseTenantRow(
+        'suppliers',
+        {
           id: newSup.id,
           ruc: newSup.ruc,
           business_name: newSup.business_name,
@@ -3999,7 +5009,9 @@ class DatabaseEngine {
           email: newSup.email || null,
           payment_terms_days: newSup.payment_terms_days || 15,
           is_active: newSup.is_active ?? true,
-        })
+        },
+        storeId,
+        newSup.id
       );
     }
 
@@ -4063,16 +5075,18 @@ class DatabaseEngine {
   // --- ÓRDENES DE COMPRA EN SUPABASE ---
   public async createPurchaseOrder(poData: Omit<PurchaseOrder, 'id' | 'created_at'>): Promise<PurchaseOrder> {
     const id = generateUUID();
+    const storeId = poData.store_id || this.activeStoreId;
     const newPo: PurchaseOrder = {
       ...poData,
       id,
+      store_id: storeId,
       created_at: new Date().toISOString(),
     };
 
     if (isSupabaseConfigured && supabase) {
-      await this.execSupabase(
-        'Supabase purchase order insert error',
-        supabase.from('purchase_orders').insert({
+      await this.insertSupabaseTenantRow(
+        'purchase_orders',
+        {
           id: newPo.id,
           order_number: newPo.order_number,
           supplier_id: newPo.supplier_id,
@@ -4084,7 +5098,9 @@ class DatabaseEngine {
           tax_amount: newPo.tax_amount,
           total_amount: newPo.total_amount,
           notes: newPo.notes || null,
-        })
+        },
+        storeId,
+        newPo.id
       );
     }
 
@@ -4123,6 +5139,7 @@ class DatabaseEngine {
   ): EmailQueueItem {
     const email: EmailQueueItem = {
       id: generateUUID(),
+      store_id: this.activeStoreId,
       recipient,
       subject,
       body_html: bodyHtml,
@@ -4204,31 +5221,29 @@ class DatabaseEngine {
   }
 
   public updateSettings(newSettings: Partial<SystemSettings>, userId: string, userName: string) {
-    const prev = { ...this.data.settings };
-    this.data.settings = { ...this.data.settings, ...newSettings };
+    const storeId = this.activeStoreId;
+    this.ensureStoreResources(storeId);
+    const prev = { ...(this.storeSettings[storeId] || this.data.settings) };
+    const updated: SystemSettings = { ...prev, ...newSettings, store_id: storeId };
+    this.storeSettings[storeId] = updated;
+    this.data.settings = { ...updated };
 
-    if (isSupabaseConfigured && supabase) {
-      const settingsId = (this.data.settings as SystemSettings & { id?: string }).id;
-      const query = supabase.from('system_settings').update({
-        store_name: this.data.settings.store_name,
-        trade_name: this.data.settings.trade_name,
-        ruc: this.data.settings.ruc,
-        address: this.data.settings.address,
-        phone: this.data.settings.phone,
-        email: this.data.settings.email,
-        establishment_code: this.data.settings.establishment_code,
-        emission_point_code: this.data.settings.emission_point_code,
-        default_iva_rate: this.data.settings.default_iva_rate,
-        allow_negative_stock: this.data.settings.allow_negative_stock,
-        require_supervisor_for_discount: this.data.settings.require_supervisor_for_discount,
-        max_cashier_discount: this.data.settings.max_cashier_discount,
-        logo_url: this.data.settings.logo_url,
-        updated_at: new Date().toISOString(),
-      });
-      void this.execSupabase('Supabase settings update error', settingsId ? query.eq('id', settingsId) : query.eq('ruc', prev.ruc));
+    const targetStore = this.data.stores.find((s) => s.id === storeId);
+    if (targetStore) {
+      targetStore.name = updated.store_name || targetStore.name;
+      targetStore.trade_name = updated.trade_name || targetStore.trade_name;
+      targetStore.ruc = updated.ruc || targetStore.ruc;
+      targetStore.address = updated.address || targetStore.address;
+      targetStore.phone = updated.phone || targetStore.phone;
+      targetStore.email = updated.email || targetStore.email;
+      targetStore.establishment_code = updated.establishment_code || targetStore.establishment_code;
+      targetStore.emission_point_code = updated.emission_point_code || targetStore.emission_point_code;
+      targetStore.logo_url = updated.logo_url || targetStore.logo_url;
+      this.data.stores = [...this.data.stores];
+      void this.upsertStoreToSupabase(targetStore, updated);
     }
 
-    this.addAuditLog(userId, userName, 'ACTUALIZACION_CONFIGURACION', 'Configuración General', 'SISTEMA', 'Actualización de parámetros generales de la tienda', prev, this.data.settings);
+    this.addAuditLog(userId, userName, 'ACTUALIZACION_CONFIGURACION', 'Configuración General', storeId, 'Actualización de parámetros generales de la tienda', prev, updated);
     this.persist();
   }
 }
