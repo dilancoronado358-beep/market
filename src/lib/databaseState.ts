@@ -371,6 +371,18 @@ function isColumnMissingError(err?: { code?: string; message?: string } | null):
   );
 }
 
+function toSafeNumber(val: unknown, fallback = 0): number {
+  if (val === null || val === undefined || val === '') return fallback;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+function toOptionalNumber(val: unknown): number | undefined {
+  if (val === null || val === undefined || val === '') return undefined;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : undefined;
+}
+
 class DatabaseEngine {
   private data: DatabaseSnapshot;
   private listeners: (() => void)[] = [];
@@ -408,6 +420,12 @@ class DatabaseEngine {
     baseData.visits = (baseData.visits || []).map((v) => this.normalizeVisitRow(v));
     baseData.returns = (baseData.returns || []).map((r) => this.normalizeReturnRow(r));
     baseData.exchanges = (baseData.exchanges || []).map((e) => this.normalizeExchangeRow(e));
+    baseData.saleItems = (baseData.saleItems || []).map((si) => this.normalizeSaleItemRow(si, baseData.products || []));
+    baseData.sales = (baseData.sales || []).map((s) => this.normalizeSaleRow(s, baseData.saleItems || []));
+    baseData.cashMovements = (baseData.cashMovements || []).map((m) => this.normalizeCashMovementRow(m));
+    baseData.cashSessions = (baseData.cashSessions || []).map((cs) =>
+      this.normalizeCashSessionRow(cs, baseData.profiles || [], baseData.sales || [], baseData.cashMovements || [])
+    );
 
     this.data = baseData;
     this.syncWithSupabase();
@@ -769,6 +787,173 @@ class DatabaseEngine {
     };
   }
 
+  private normalizeCashMovementRow(raw: any): CashMovement {
+    const rawType = String(raw?.movement_type || raw?.type || 'egreso');
+    const movementType: CashMovement['movement_type'] =
+      rawType === 'ingreso' || rawType === 'egreso' || rawType === 'retiro_parcial'
+        ? rawType
+        : 'egreso';
+    return {
+      id: raw?.id || generateUUID(),
+      session_id: raw?.session_id || '',
+      movement_type: movementType,
+      amount: toSafeNumber(raw?.amount, 0),
+      reason: raw?.reason || 'Movimiento de caja',
+      authorized_by: raw?.authorized_by || undefined,
+      receipt_doc_ref: raw?.receipt_doc_ref || undefined,
+      created_at: raw?.created_at || new Date().toISOString(),
+    };
+  }
+
+  private normalizeSaleItemRow(raw: any, productsList?: Product[]): SaleItem {
+    const catalog = productsList || this.data?.products || [];
+    const prod = raw?.product_id ? catalog.find((p) => p.id === raw.product_id) : undefined;
+    return {
+      id: raw?.id || generateUUID(),
+      sale_id: raw?.sale_id || '',
+      product_id: raw?.product_id || '',
+      product_name: raw?.product_name || prod?.name || 'Producto',
+      product_barcode: raw?.product_barcode || prod?.barcode || undefined,
+      quantity: toSafeNumber(raw?.quantity, 0),
+      unit_cost: toSafeNumber(raw?.unit_cost, prod?.cost_price || 0),
+      unit_price: toSafeNumber(raw?.unit_price, prod?.sale_price || 0),
+      discount_percent: toSafeNumber(raw?.discount_percent, 0),
+      discount_amount: toSafeNumber(raw?.discount_amount, 0),
+      iva_rate: toSafeNumber(raw?.iva_rate, prod?.iva_rate ?? 15),
+      subtotal: toSafeNumber(raw?.subtotal, 0),
+      iva_amount: toSafeNumber(raw?.iva_amount, 0),
+      total: toSafeNumber(raw?.total, 0),
+      created_at: raw?.created_at || new Date().toISOString(),
+    };
+  }
+
+  private normalizeSaleRow(raw: any, allSaleItems?: SaleItem[]): Sale {
+    const totalAmount = toSafeNumber(raw?.total_amount ?? raw?.total, 0);
+    const rawMethod = String(raw?.payment_method || 'efectivo');
+    const paymentMethod: Sale['payment_method'] =
+      rawMethod === 'efectivo' || rawMethod === 'tarjeta' || rawMethod === 'transferencia' || rawMethod === 'mixto'
+        ? rawMethod
+        : 'efectivo';
+    const itemsList = Array.isArray(raw?.items)
+      ? raw.items.map((it: any) => this.normalizeSaleItemRow(it))
+      : allSaleItems
+      ? allSaleItems.filter((it) => it.sale_id === raw?.id)
+      : [];
+
+    return {
+      id: raw?.id || generateUUID(),
+      sale_number: raw?.sale_number || 'VTA-0000',
+      session_id: raw?.session_id || raw?.cash_session_id || undefined,
+      customer_id: raw?.customer_id || 'e0000000-0000-0000-0000-000000000001',
+      customer_name: raw?.customer_name || 'CONSUMIDOR FINAL',
+      customer_id_number: raw?.customer_id_number || '9999999999999',
+      seller_user_id: raw?.seller_user_id || raw?.cashier_user_id || 'd0000000-0000-0000-0000-000000000001',
+      seller_name: raw?.seller_name || raw?.cashier_name || 'Cajero',
+      subtotal_0: toSafeNumber(raw?.subtotal_0 ?? raw?.subtotal_iva_0, 0),
+      subtotal_iva: toSafeNumber(raw?.subtotal_iva ?? raw?.subtotal_iva_15, 0),
+      iva_amount: toSafeNumber(raw?.iva_amount ?? raw?.tax_amount, 0),
+      discount_amount: toSafeNumber(raw?.discount_amount, 0),
+      total_amount: totalAmount,
+      status: raw?.status === 'anulada' ? 'anulada' : 'completada',
+      payment_method: paymentMethod,
+      amount_paid: toSafeNumber(raw?.amount_paid ?? totalAmount, totalAmount),
+      change_given: toSafeNumber(raw?.change_given, 0),
+      internal_doc_number: raw?.internal_doc_number || undefined,
+      sri_doc_number: raw?.sri_doc_number || undefined,
+      notes: raw?.notes || undefined,
+      created_at: raw?.created_at || new Date().toISOString(),
+      items: itemsList,
+    };
+  }
+
+  private normalizeCashSessionRow(
+    raw: any,
+    profilesList?: UserProfile[],
+    salesList?: Sale[],
+    cashMovementsList?: CashMovement[]
+  ): CashSession {
+    const profiles = profilesList || this.data?.profiles || [];
+    const userId = raw?.user_id || raw?.cashier_user_id || 'd0000000-0000-0000-0000-000000000001';
+    const profile = profiles.find((p) => p.id === userId);
+    const openingFloat = toSafeNumber(raw?.opening_float, 0);
+
+    const hasExplicitTotals =
+      raw?.cash_sales_total !== undefined ||
+      raw?.card_sales_total !== undefined ||
+      raw?.transfer_sales_total !== undefined ||
+      raw?.inflows_total !== undefined ||
+      raw?.outflows_total !== undefined;
+
+    let cashSalesTotal = toSafeNumber(raw?.cash_sales_total, 0);
+    let cardSalesTotal = toSafeNumber(raw?.card_sales_total, 0);
+    let transferSalesTotal = toSafeNumber(raw?.transfer_sales_total, 0);
+    const creditSalesTotal = toSafeNumber(raw?.credit_sales_total, 0);
+    let inflowsTotal = toSafeNumber(raw?.inflows_total, 0);
+    let outflowsTotal = toSafeNumber(raw?.outflows_total, 0);
+
+    // Si la tabla cash_sessions en Supabase no tiene las columnas de desglose, recalcularlas desde ventas/movimientos vinculados
+    if (!hasExplicitTotals && raw?.id) {
+      const linkedSales = (salesList || this.data?.sales || []).filter(
+        (s) => s.session_id === raw.id && s.status !== 'anulada'
+      );
+      cashSalesTotal = linkedSales
+        .filter((s) => s.payment_method === 'efectivo')
+        .reduce((acc, s) => acc + toSafeNumber(s.total_amount, 0), 0);
+      cardSalesTotal = linkedSales
+        .filter((s) => s.payment_method === 'tarjeta')
+        .reduce((acc, s) => acc + toSafeNumber(s.total_amount, 0), 0);
+      transferSalesTotal = linkedSales
+        .filter((s) => s.payment_method === 'transferencia')
+        .reduce((acc, s) => acc + toSafeNumber(s.total_amount, 0), 0);
+
+      const linkedMovs = (cashMovementsList || this.data?.cashMovements || []).filter(
+        (m) => m.session_id === raw.id
+      );
+      inflowsTotal = linkedMovs
+        .filter((m) => m.movement_type === 'ingreso')
+        .reduce((acc, m) => acc + toSafeNumber(m.amount, 0), 0);
+      outflowsTotal = linkedMovs
+        .filter((m) => m.movement_type !== 'ingreso')
+        .reduce((acc, m) => acc + toSafeNumber(m.amount, 0), 0);
+    }
+
+    const computedExpected = Number((openingFloat + cashSalesTotal + inflowsTotal - outflowsTotal).toFixed(2));
+    const expectedCash =
+      raw?.expected_cash !== null && raw?.expected_cash !== undefined
+        ? toSafeNumber(raw.expected_cash, computedExpected)
+        : computedExpected;
+
+    const rawStatus = String(raw?.status || 'abierta');
+    const status: CashSession['status'] =
+      rawStatus === 'abierta' || rawStatus === 'cerrada' || rawStatus === 'auditada'
+        ? rawStatus
+        : 'abierta';
+
+    return {
+      id: raw?.id || generateUUID(),
+      session_number: raw?.session_number || 'TUR-0000',
+      cash_register_id: raw?.cash_register_id || raw?.register_code || 'CAJA-01',
+      user_id: userId,
+      user_name: raw?.user_name || raw?.cashier_name || profile?.full_name || 'Cajero',
+      opened_at: raw?.opened_at || raw?.created_at || new Date().toISOString(),
+      closed_at: raw?.closed_at || undefined,
+      opening_float: openingFloat,
+      cash_sales_total: Number(cashSalesTotal.toFixed(2)),
+      card_sales_total: Number(cardSalesTotal.toFixed(2)),
+      transfer_sales_total: Number(transferSalesTotal.toFixed(2)),
+      credit_sales_total: Number(creditSalesTotal.toFixed(2)),
+      inflows_total: Number(inflowsTotal.toFixed(2)),
+      outflows_total: Number(outflowsTotal.toFixed(2)),
+      expected_cash: expectedCash,
+      actual_counted_cash: toOptionalNumber(raw?.actual_counted_cash),
+      difference: toOptionalNumber(raw?.difference ?? raw?.cash_difference),
+      status,
+      supervisor_id: raw?.supervisor_id || undefined,
+      notes: raw?.notes || undefined,
+      created_at: raw?.created_at || raw?.opened_at || new Date().toISOString(),
+    };
+  }
+
   private mergeWithLocalPending<T extends { id: string; updated_at?: string; created_at?: string }>(
     remoteList: T[],
     localList: T[],
@@ -973,20 +1158,43 @@ class DatabaseEngine {
       }
       if (Array.isArray(movs)) this.data.movements = movs;
       if (Array.isArray(custs)) this.data.customers = custs;
-      if (Array.isArray(sessions)) this.data.cashSessions = sessions;
-      if (Array.isArray(cashMovs)) this.data.cashMovements = cashMovs;
-      if (Array.isArray(salesData)) {
-        this.data.sales = salesData.map((s) => ({
-          ...s,
-          items: (saleItemsData || []).filter((i) => i.sale_id === s.id),
-        }));
+      if (Array.isArray(saleItemsData)) {
+        this.data.saleItems = saleItemsData.map((si) => this.normalizeSaleItemRow(si, this.data.products));
       }
-      if (Array.isArray(saleItemsData)) this.data.saleItems = saleItemsData;
+      if (Array.isArray(salesData)) {
+        const normalizedSales = salesData.map((s) => this.normalizeSaleRow(s, this.data.saleItems));
+        this.data.sales = normalizedSales;
+      }
+      if (Array.isArray(cashMovs)) {
+        this.data.cashMovements = this.mergeWithLocalPending(
+          cashMovs.map((m) => this.normalizeCashMovementRow(m)),
+          this.data.cashMovements
+        );
+      }
+      if (Array.isArray(sessions)) {
+        const effectiveProfiles = Array.isArray(profsData) && profsData.length > 0 ? profsData : this.data.profiles;
+        const normalizedSessions = sessions.map((cs) =>
+          this.normalizeCashSessionRow(cs, effectiveProfiles, this.data.sales, this.data.cashMovements)
+        );
+        this.data.cashSessions = this.mergeWithLocalPending(
+          normalizedSessions,
+          this.data.cashSessions,
+          (remoteS, localS) => ({
+            ...remoteS,
+            cash_sales_total: remoteS.cash_sales_total || localS.cash_sales_total || 0,
+            card_sales_total: remoteS.card_sales_total || localS.card_sales_total || 0,
+            transfer_sales_total: remoteS.transfer_sales_total || localS.transfer_sales_total || 0,
+            credit_sales_total: remoteS.credit_sales_total || localS.credit_sales_total || 0,
+            inflows_total: remoteS.inflows_total || localS.inflows_total || 0,
+            outflows_total: remoteS.outflows_total || localS.outflows_total || 0,
+          })
+        );
+      }
       if (Array.isArray(electronicDocsData)) this.data.electronicDocs = electronicDocsData;
       if (Array.isArray(internalDocsData) && internalDocsData.length > 0) {
         this.data.internalDocs = internalDocsData;
-      } else if (Array.isArray(salesData) && salesData.length > 0) {
-        this.data.internalDocs = salesData.map((s) => ({
+      } else if (this.data.sales.length > 0) {
+        this.data.internalDocs = this.data.sales.map((s) => ({
           id: generateUUID(),
           doc_number: s.internal_doc_number || s.sale_number,
           doc_type: 'comprobante_venta_interno',
@@ -994,13 +1202,13 @@ class DatabaseEngine {
           issued_by: s.seller_user_id || 'd0000000-0000-0000-0000-000000000001',
           issuer_name: s.seller_name || 'Sistema',
           recipient_name: s.customer_name || 'CONSUMIDOR FINAL',
-          total_amount: Number(s.total_amount || 0),
+          total_amount: toSafeNumber(s.total_amount, 0),
           details: {
             saleNumber: s.sale_number,
             paymentMethod: s.payment_method,
-            subtotal0: s.subtotal_0,
-            subtotalIva: s.subtotal_iva,
-            ivaAmount: s.iva_amount,
+            subtotal0: toSafeNumber(s.subtotal_0, 0),
+            subtotalIva: toSafeNumber(s.subtotal_iva, 0),
+            ivaAmount: toSafeNumber(s.iva_amount, 0),
           },
           created_at: s.created_at,
         }));
@@ -3216,18 +3424,21 @@ class DatabaseEngine {
       const session = this.data.cashSessions.find((s) => s.id === params.sessionId && s.status === 'abierta');
       if (session) {
         if (params.paymentMethod === 'efectivo') {
-          session.cash_sales_total += totalAmount;
-          session.expected_cash += totalAmount;
+          session.cash_sales_total = Number((toSafeNumber(session.cash_sales_total, 0) + totalAmount).toFixed(2));
+          session.expected_cash = Number((toSafeNumber(session.expected_cash, 0) + totalAmount).toFixed(2));
         } else if (params.paymentMethod === 'tarjeta') {
-          session.card_sales_total += totalAmount;
+          session.card_sales_total = Number((toSafeNumber(session.card_sales_total, 0) + totalAmount).toFixed(2));
         } else if (params.paymentMethod === 'transferencia') {
-          session.transfer_sales_total += totalAmount;
+          session.transfer_sales_total = Number((toSafeNumber(session.transfer_sales_total, 0) + totalAmount).toFixed(2));
         }
 
+        this.data.cashSessions = [...this.data.cashSessions];
+
         if (isSupabaseConfigured && supabase) {
-          await this.execSupabase(
+          const sb = supabase;
+          const res = await this.execSupabaseResult(
             'Supabase cash_sessions update error',
-            supabase
+            sb
               .from('cash_sessions')
               .update({
                 cash_sales_total: session.cash_sales_total,
@@ -3237,6 +3448,12 @@ class DatabaseEngine {
               })
               .eq('id', session.id)
           );
+          if (!res.ok && isColumnMissingError(res.error)) {
+            await this.execSupabase(
+              'Supabase cash_sessions expected_cash update fallback',
+              sb.from('cash_sessions').update({ expected_cash: session.expected_cash }).eq('id', session.id)
+            );
+          }
         }
       }
     }
@@ -3329,13 +3546,14 @@ class DatabaseEngine {
     if (sale.session_id) {
       const session = this.data.cashSessions.find((s) => s.id === sale.session_id && s.status === 'abierta');
       if (session && sale.payment_method === 'efectivo') {
-        session.cash_sales_total -= sale.total_amount;
-        session.expected_cash -= sale.total_amount;
+        session.cash_sales_total = Number((toSafeNumber(session.cash_sales_total, 0) - toSafeNumber(sale.total_amount, 0)).toFixed(2));
+        session.expected_cash = Number((toSafeNumber(session.expected_cash, 0) - toSafeNumber(sale.total_amount, 0)).toFixed(2));
+        this.data.cashSessions = [...this.data.cashSessions];
       }
     }
 
     this.addAuditLog(userId, userName, 'ANULACION_VENTA', 'Punto de Venta', sale.sale_number, reason, null, sale);
-    this.notify();
+    this.persist();
     return sale;
   }
 
@@ -3347,54 +3565,112 @@ class DatabaseEngine {
     userId: string,
     userName: string
   ): CashSession {
+    const safeFloat = Math.max(0, Number(toSafeNumber(openingFloat, 0).toFixed(2)));
     const activeSession = this.data.cashSessions.find((s) => s.user_id === userId && s.status === 'abierta');
     if (activeSession) {
       throw new Error(`El usuario ya tiene un turno abierto (${activeSession.session_number})`);
     }
 
-    const sessionCount = this.data.cashSessions.length + 1;
-    const sessionNumber = `TUR-${new Date().getFullYear()}-${String(sessionCount).padStart(4, '0')}`;
+    const sessionNumber = this.getNextSequenceNumber(
+      'TUR',
+      this.data.cashSessions.map((s) => s.session_number)
+    );
+    const nowIso = new Date().toISOString();
 
     const newSession: CashSession = {
       id: generateUUID(),
       session_number: sessionNumber,
-      cash_register_id: registerCode,
+      cash_register_id: registerCode || 'CAJA-01',
       user_id: userId,
-      user_name: userName,
-      opened_at: new Date().toISOString(),
-      opening_float: openingFloat,
+      user_name: userName || 'Cajero',
+      opened_at: nowIso,
+      opening_float: safeFloat,
       cash_sales_total: 0,
       card_sales_total: 0,
       transfer_sales_total: 0,
       credit_sales_total: 0,
       inflows_total: 0,
       outflows_total: 0,
-      expected_cash: openingFloat,
+      expected_cash: safeFloat,
       status: 'abierta',
-      notes,
-      created_at: new Date().toISOString(),
+      notes: notes || undefined,
+      created_at: nowIso,
     };
 
-    this.data.cashSessions.unshift(newSession);
+    this.data.cashSessions = [newSession, ...this.data.cashSessions];
+    this.markPendingSync(newSession.id);
 
     if (isSupabaseConfigured && supabase) {
-      supabase.from('cash_sessions').insert({
-        id: newSession.id,
-        session_number: newSession.session_number,
-        cash_register_id: newSession.cash_register_id,
-        user_id: userId && userId.length > 20 ? userId : 'd0000000-0000-0000-0000-000000000001',
-        user_name: userName,
-        opening_float: openingFloat,
-        expected_cash: openingFloat,
-        status: 'abierta',
-        notes: notes || null
-      }).then(({ error }) => {
-        if (error) console.warn('Supabase cash session insert error:', error);
-      });
+      const sb = supabase;
+      const actorId = this.resolveValidProfileId(userId);
+      void (async () => {
+        // Intento 1: esquema unificado (setup_erp_pos_ecuador.sql)
+        const res1 = await this.execSupabaseResult(
+          'Supabase cash session insert',
+          sb.from('cash_sessions').insert({
+            id: newSession.id,
+            session_number: newSession.session_number,
+            cashier_user_id: actorId,
+            cashier_name: newSession.user_name || 'Cajero',
+            register_code: newSession.cash_register_id,
+            opened_at: newSession.opened_at,
+            opening_float: safeFloat,
+            expected_cash: safeFloat,
+            status: 'abierta',
+            notes: notes || null,
+          })
+        );
+        if (res1.ok) {
+          this.clearPendingSync(newSession.id);
+          return;
+        }
+        // Intento 2: esquema extendido (20261022_initial_schema.sql)
+        if (isColumnMissingError(res1.error)) {
+          let resolvedRegisterId: string | null = isValidUUID(newSession.cash_register_id)
+            ? newSession.cash_register_id
+            : null;
+          if (!resolvedRegisterId) {
+            try {
+              const { data: regs } = await sb.from('cash_registers').select('id').limit(1);
+              if (Array.isArray(regs) && regs[0]?.id) {
+                resolvedRegisterId = regs[0].id;
+              }
+            } catch {
+              // Ignorar si la tabla cash_registers no existe
+            }
+          }
+          const payload2: Record<string, any> = {
+            id: newSession.id,
+            session_number: newSession.session_number,
+            user_id: actorId,
+            opened_at: newSession.opened_at,
+            opening_float: safeFloat,
+            cash_sales_total: 0,
+            card_sales_total: 0,
+            transfer_sales_total: 0,
+            credit_sales_total: 0,
+            inflows_total: 0,
+            outflows_total: 0,
+            expected_cash: safeFloat,
+            status: 'abierta',
+            notes: notes || null,
+          };
+          if (resolvedRegisterId) {
+            payload2.cash_register_id = resolvedRegisterId;
+          }
+          const res2 = await this.execSupabaseResult(
+            'Supabase cash session insert fallback',
+            sb.from('cash_sessions').insert(payload2)
+          );
+          if (res2.ok) {
+            this.clearPendingSync(newSession.id);
+          }
+        }
+      })();
     }
 
-    this.addAuditLog(userId, userName, 'APERTURA_TURNO_CAJA', 'Caja y Turnos', sessionNumber, `Apertura con fondo de $${openingFloat}`, null, newSession);
-    this.notify();
+    this.addAuditLog(userId, userName, 'APERTURA_TURNO_CAJA', 'Caja y Turnos', sessionNumber, `Apertura con fondo de $${safeFloat.toFixed(2)}`, null, newSession);
+    this.persist();
     return newSession;
   }
 
@@ -3406,57 +3682,99 @@ class DatabaseEngine {
     userId: string,
     userName: string
   ): CashMovement {
+    const safeAmount = Number(toSafeNumber(amount, 0).toFixed(2));
+    if (safeAmount <= 0) {
+      throw new Error('El monto del movimiento debe ser mayor a cero');
+    }
+
     const session = this.data.cashSessions.find((s) => s.id === sessionId && s.status === 'abierta');
     if (!session) throw new Error('Turno de caja no encontrado o ya cerrado');
 
+    const currentExpected = toSafeNumber(session.expected_cash, 0);
     if (type === 'egreso' || type === 'retiro_parcial') {
-      if (session.expected_cash < amount) {
-        throw new Error(`Fondos insuficientes en caja ($${session.expected_cash.toFixed(2)}) para egreso de $${amount.toFixed(2)}`);
+      if (currentExpected < safeAmount) {
+        throw new Error(`Fondos insuficientes en caja ($${currentExpected.toFixed(2)}) para egreso de $${safeAmount.toFixed(2)}`);
       }
-      session.outflows_total += amount;
-      session.expected_cash -= amount;
+      session.outflows_total = Number((toSafeNumber(session.outflows_total, 0) + safeAmount).toFixed(2));
+      session.expected_cash = Number((currentExpected - safeAmount).toFixed(2));
     } else {
-      session.inflows_total += amount;
-      session.expected_cash += amount;
+      session.inflows_total = Number((toSafeNumber(session.inflows_total, 0) + safeAmount).toFixed(2));
+      session.expected_cash = Number((currentExpected + safeAmount).toFixed(2));
     }
 
     const movement: CashMovement = {
       id: generateUUID(),
       session_id: sessionId,
       movement_type: type,
-      amount,
+      amount: safeAmount,
       reason,
       authorized_by: userId,
       receipt_doc_ref: `REC-${Date.now().toString().slice(-6)}`,
       created_at: new Date().toISOString(),
     };
 
-    this.data.cashMovements.unshift(movement);
+    this.data.cashMovements = [movement, ...this.data.cashMovements];
+    this.data.cashSessions = [...this.data.cashSessions];
+    this.markPendingSync(movement.id);
+    this.markPendingSync(session.id);
 
     if (isSupabaseConfigured && supabase) {
-      supabase.from('cash_movements').insert({
-        id: movement.id,
-        session_id: sessionId,
-        movement_type: type,
-        amount: movement.amount,
-        reason: movement.reason,
-        authorized_by: userId && userId.length > 20 ? userId : null,
-        receipt_doc_ref: movement.receipt_doc_ref
-      }).then(({ error }) => {
-        if (error) console.warn('Supabase cash movement insert error:', error);
-      });
+      const sb = supabase;
+      const actorId = this.resolveValidProfileId(userId);
+      void (async () => {
+        const movRes = await this.execSupabaseResult(
+          'Supabase cash movement insert',
+          sb.from('cash_movements').insert({
+            id: movement.id,
+            session_id: sessionId,
+            movement_type: type,
+            amount: movement.amount,
+            reason: movement.reason,
+            authorized_by: actorId,
+            receipt_doc_ref: movement.receipt_doc_ref,
+          })
+        );
+        if (movRes.ok) {
+          this.clearPendingSync(movement.id);
+        } else if (isColumnMissingError(movRes.error)) {
+          const movFallback = await this.execSupabaseResult(
+            'Supabase cash movement insert fallback',
+            sb.from('cash_movements').insert({
+              id: movement.id,
+              session_id: sessionId,
+              type,
+              amount: movement.amount,
+              reason: movement.reason,
+            })
+          );
+          if (movFallback.ok) this.clearPendingSync(movement.id);
+        }
 
-      supabase.from('cash_sessions').update({
-        expected_cash: session.expected_cash,
-        inflows_total: session.inflows_total,
-        outflows_total: session.outflows_total
-      }).eq('id', sessionId).then(({ error }) => {
-        if (error) console.warn('Supabase cash session update error:', error);
-      });
+        const sessRes = await this.execSupabaseResult(
+          'Supabase cash session update',
+          sb
+            .from('cash_sessions')
+            .update({
+              expected_cash: session.expected_cash,
+              inflows_total: session.inflows_total,
+              outflows_total: session.outflows_total,
+            })
+            .eq('id', sessionId)
+        );
+        if (sessRes.ok) {
+          this.clearPendingSync(session.id);
+        } else if (isColumnMissingError(sessRes.error)) {
+          const sessFallback = await this.execSupabaseResult(
+            'Supabase cash session update fallback',
+            sb.from('cash_sessions').update({ expected_cash: session.expected_cash }).eq('id', sessionId)
+          );
+          if (sessFallback.ok) this.clearPendingSync(session.id);
+        }
+      })();
     }
 
-    this.addAuditLog(userId, userName, `MOVIMIENTO_CAJA_${type.toUpperCase()}`, 'Caja y Turnos', session.session_number, `$${amount}: ${reason}`, null, movement);
-    this.notify();
+    this.addAuditLog(userId, userName, `MOVIMIENTO_CAJA_${type.toUpperCase()}`, 'Caja y Turnos', session.session_number, `$${safeAmount.toFixed(2)}: ${reason}`, null, movement);
+    this.persist();
     return movement;
   }
 
@@ -3471,25 +3789,57 @@ class DatabaseEngine {
     const session = this.data.cashSessions.find((s) => s.id === sessionId && s.status === 'abierta');
     if (!session) throw new Error('Turno de caja no encontrado o ya cerrado');
 
-    const difference = Number((actualCountedCash - session.expected_cash).toFixed(2));
+    const safeCounted = Math.max(0, Number(toSafeNumber(actualCountedCash, 0).toFixed(2)));
+    const safeExpected = toSafeNumber(session.expected_cash, 0);
+    const difference = Number((safeCounted - safeExpected).toFixed(2));
     session.closed_at = new Date().toISOString();
-    session.actual_counted_cash = actualCountedCash;
+    session.actual_counted_cash = safeCounted;
     session.difference = difference;
     session.status = difference === 0 ? 'cerrada' : 'auditada';
     session.supervisor_id = supervisorId;
     session.notes = notes ? `${session.notes || ''}\n[Cierre]: ${notes}`.trim() : session.notes;
 
+    this.data.cashSessions = [...this.data.cashSessions];
+    this.markPendingSync(session.id);
+
     if (isSupabaseConfigured && supabase) {
-      supabase.from('cash_sessions').update({
-        closed_at: session.closed_at,
-        actual_counted_cash: actualCountedCash,
-        difference,
-        status: session.status,
-        supervisor_id: supervisorId && supervisorId.length > 20 ? supervisorId : null,
-        notes: session.notes
-      }).eq('id', sessionId).then(({ error }) => {
-        if (error) console.warn('Supabase cash session close error:', error);
-      });
+      const sb = supabase;
+      const validSupervisor = isValidUUID(supervisorId) ? supervisorId : null;
+      void (async () => {
+        const res1 = await this.execSupabaseResult(
+          'Supabase cash session close',
+          sb
+            .from('cash_sessions')
+            .update({
+              closed_at: session.closed_at,
+              actual_counted_cash: safeCounted,
+              difference,
+              status: session.status,
+              supervisor_id: validSupervisor,
+              notes: session.notes || null,
+            })
+            .eq('id', sessionId)
+        );
+        if (res1.ok) {
+          this.clearPendingSync(session.id);
+        } else if (isColumnMissingError(res1.error)) {
+          const res2 = await this.execSupabaseResult(
+            'Supabase cash session close fallback',
+            sb
+              .from('cash_sessions')
+              .update({
+                closed_at: session.closed_at,
+                actual_counted_cash: safeCounted,
+                cash_difference: difference,
+                status: session.status,
+                supervisor_id: validSupervisor,
+                notes: session.notes || null,
+              })
+              .eq('id', sessionId)
+          );
+          if (res2.ok) this.clearPendingSync(session.id);
+        }
+      })();
     }
 
     this.addAuditLog(
@@ -3498,11 +3848,11 @@ class DatabaseEngine {
       'CIERRE_TURNO_CAJA',
       'Caja y Turnos',
       session.session_number,
-      `Cierre con contado $${actualCountedCash}, esperado $${session.expected_cash}, diferencia: $${difference}`,
+      `Cierre con contado $${safeCounted.toFixed(2)}, esperado $${safeExpected.toFixed(2)}, diferencia: $${difference.toFixed(2)}`,
       null,
       session
     );
-    this.notify();
+    this.persist();
     return session;
   }
 

@@ -26,6 +26,7 @@ import { PermissionKey, ROLE_LABELS } from './types/auth';
 import { DEFAULT_LOGO_URL } from './lib/databaseState';
 import { PwaInstallPrompt } from './components/common/PwaInstallPrompt';
 import { AppSplashScreen, WelcomeTransitionOverlay } from './components/common/WelcomeTransitionOverlay';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { Toaster } from 'sonner';
 import { ShieldAlert } from 'lucide-react';
 
@@ -97,7 +98,9 @@ const LayoutWrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
   return (
     <AppShell currentRoute={currentRoute} onNavigate={(route) => navigate('/' + route)}>
-      <div className="animate-workspace-reveal">{children}</div>
+      <ErrorBoundary resetKey={location.pathname} onGoHome={() => navigate('/dashboard')}>
+        <div className="animate-workspace-reveal">{children}</div>
+      </ErrorBoundary>
     </AppShell>
   );
 };
@@ -294,16 +297,18 @@ function AppRoutes() {
 
 export function App() {
   return (
-    <BrowserRouter>
-      <AuthProvider>
-        <StoreProvider>
-          <AppRoutes />
-          <AppWelcomeGate />
-          <PwaInstallPrompt />
-          <Toaster position="top-right" richColors />
-        </StoreProvider>
-      </AuthProvider>
-    </BrowserRouter>
+    <ErrorBoundary>
+      <BrowserRouter>
+        <AuthProvider>
+          <StoreProvider>
+            <AppRoutes />
+            <AppWelcomeGate />
+            <PwaInstallPrompt />
+            <Toaster position="top-right" richColors />
+          </StoreProvider>
+        </AuthProvider>
+      </BrowserRouter>
+    </ErrorBoundary>
   );
 }
 

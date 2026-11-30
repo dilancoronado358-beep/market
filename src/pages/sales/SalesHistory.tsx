@@ -98,7 +98,7 @@ export const SalesHistory: React.FC = () => {
       sortable: true,
       render: (s) => (
         <span className="font-mono font-bold text-slate-900 dark:text-slate-100 text-xs">
-          ${s.total_amount.toFixed(2)}
+          ${Number(s.total_amount ?? 0).toFixed(2)}
         </span>
       ),
     },
@@ -107,8 +107,8 @@ export const SalesHistory: React.FC = () => {
       header: 'Estado',
       sortable: true,
       render: (s) => (
-        <Badge variant={s.status === 'completada' ? 'success' : 'danger'}>
-          {s.status.toUpperCase()}
+        <Badge variant={(s.status || 'completada') === 'completada' ? 'success' : 'danger'}>
+          {(s.status || 'completada').toUpperCase()}
         </Badge>
       ),
     },
@@ -214,10 +214,10 @@ export const SalesHistory: React.FC = () => {
                     <div>
                       <p className="font-semibold text-slate-800 dark:text-slate-100">{i.product_name}</p>
                       <p className="text-[11px] text-slate-400">
-                        {i.quantity} x ${i.unit_price.toFixed(2)} (IVA {i.iva_rate}%)
+                        {i.quantity} x ${Number(i.unit_price ?? 0).toFixed(2)} (IVA {Number(i.iva_rate ?? 0)}%)
                       </p>
                     </div>
-                    <span className="font-mono font-bold">${i.total.toFixed(2)}</span>
+                    <span className="font-mono font-bold">${Number(i.total ?? 0).toFixed(2)}</span>
                   </div>
                 ))}
             </div>
@@ -226,19 +226,19 @@ export const SalesHistory: React.FC = () => {
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-1.5">
               <div className="flex justify-between text-slate-500">
                 <span>Subtotal 0% IVA:</span>
-                <span className="font-mono">${selectedSale.subtotal_0.toFixed(2)}</span>
+                <span className="font-mono">${Number(selectedSale.subtotal_0 ?? 0).toFixed(2)}</span>
               </div>
               <div className="flex justify-between text-slate-500">
                 <span>Subtotal 15% IVA:</span>
-                <span className="font-mono">${selectedSale.subtotal_iva.toFixed(2)}</span>
+                <span className="font-mono">${Number(selectedSale.subtotal_iva ?? 0).toFixed(2)}</span>
               </div>
               <div className="flex justify-between text-slate-500">
                 <span>IVA (15%):</span>
-                <span className="font-mono">${selectedSale.iva_amount.toFixed(2)}</span>
+                <span className="font-mono">${Number(selectedSale.iva_amount ?? 0).toFixed(2)}</span>
               </div>
               <div className="flex justify-between text-sm font-extrabold text-slate-900 dark:text-white pt-1 border-t border-slate-200 dark:border-slate-800">
                 <span>Total:</span>
-                <span className="font-mono text-slate-900 dark:text-white font-extrabold">${selectedSale.total_amount.toFixed(2)}</span>
+                <span className="font-mono text-slate-900 dark:text-white font-extrabold">${Number(selectedSale.total_amount ?? 0).toFixed(2)}</span>
               </div>
             </div>
           </div>

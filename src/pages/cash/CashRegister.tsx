@@ -29,11 +29,33 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 
-const getLocalDateStr = (d: Date = new Date()): string => {
+const toNum = (val: unknown, fallback = 0): number => {
+  if (val === null || val === undefined || val === '') return fallback;
+  const parsed = Number(val);
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+
+const formatMoney = (val: unknown): string => toNum(val, 0).toFixed(2);
+
+const getLocalDateStr = (input?: Date | string | null): string => {
+  const d = input instanceof Date ? input : input ? new Date(input) : new Date();
+  if (Number.isNaN(d.getTime())) return '';
   const year = d.getFullYear();
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+};
+
+const formatDateTimeEC = (input?: string | null): string => {
+  if (!input) return '-';
+  const d = new Date(input);
+  return Number.isNaN(d.getTime()) ? '-' : d.toLocaleString('es-EC');
+};
+
+const formatTimeEC = (input?: string | null): string => {
+  if (!input) return '-';
+  const d = new Date(input);
+  return Number.isNaN(d.getTime()) ? '-' : d.toLocaleTimeString('es-EC');
 };
 
 export const CashRegister: React.FC = () => {
@@ -65,56 +87,70 @@ export const CashRegister: React.FC = () => {
   const [closingNotes, setClosingNotes] = useState('');
   const [supervisorId, setSupervisorId] = useState('');
 
+  const safeCashSessions = Array.isArray(cashSessions) ? cashSessions : [];
+  const safeCashMovements = Array.isArray(cashMovements) ? cashMovements : [];
+  const safeSales = Array.isArray(sales) ? sales : [];
+
   // Sesión activa del usuario
-  const activeSession = cashSessions.find((s) => s.status === 'abierta');
+  const activeSession = safeCashSessions.find((s) => s && s.status === 'abierta');
 
   // Movimientos de la sesión activa
   const activeMovements = activeSession
-    ? cashMovements.filter((m) => m.session_id === activeSession.id)
+    ? safeCashMovements.filter((m) => m && m.session_id === activeSession.id)
     : [];
 
   // ============================================================================
   // CÁLCULOS AUDITABLES DE CAJA CUADRADA DEL DÍA (EFECTIVO, TRANSFERENCIA, TARJETA)
   // ============================================================================
-  const daySales = sales.filter((s) => {
-    if (s.status === 'anulada') return false;
-    const saleDateStr = getLocalDateStr(new Date(s.created_at));
+
+  const daySales = safeSales.filter((s) => {
+    if (!s || s.status === 'anulada') return false;
+    const saleDateStr = getLocalDateStr(s.created_at);
     return saleDateStr === reconciliationDate;
   });
 
-  const cashSales = daySales.filter((s) => s.payment_method === 'efectivo');
+  const cashSales = daySales.filter((s) => (s.payment_method || 'efectivo') === 'efectivo');
   const transferSales = daySales.filter((s) => s.payment_method === 'transferencia');
   const cardSales = daySales.filter((s) => s.payment_method === 'tarjeta');
-  const otherSales = daySales.filter((s) => !['efectivo', 'transferencia', 'tarjeta'].includes(s.payment_method));
+  const otherSales = daySales.filter(
+    (s) => !['efectivo', 'transferencia', 'tarjeta'].includes(s.payment_method || 'efectivo')
+  );
 
-  const cashTotal = cashSales.reduce((acc, s) => acc + s.total_amount, 0);
-  const transferTotal = transferSales.reduce((acc, s) => acc + s.total_amount, 0);
-  const cardTotal = cardSales.reduce((acc, s) => acc + s.total_amount, 0);
-  const otherTotal = otherSales.reduce((acc, s) => acc + s.total_amount, 0);
+  const cashTotal = cashSales.reduce((acc, s) => acc + toNum(s.total_amount ?? (s as any).total), 0);
+  const transferTotal = transferSales.reduce((acc, s) => acc + toNum(s.total_amount ?? (s as any).total), 0);
+  const cardTotal = cardSales.reduce((acc, s) => acc + toNum(s.total_amount ?? (s as any).total), 0);
+  const otherTotal = otherSales.reduce((acc, s) => acc + toNum(s.total_amount ?? (s as any).total), 0);
 
   // TOTAL DE LOS TRES UNIDOS
   const grandTotalAllMethods = cashTotal + transferTotal + cardTotal + otherTotal;
 
   // Movimientos de efectivo del día
-  const dayMovements = cashMovements.filter((m) => {
-    const movDateStr = getLocalDateStr(new Date(m.created_at));
+  const dayMovements = safeCashMovements.filter((m) => {
+    if (!m) return false;
+    const movDateStr = getLocalDateStr(m.created_at);
     return movDateStr === reconciliationDate;
   });
 
-  const dayCashIn = dayMovements.filter((m) => m.movement_type === 'ingreso').reduce((acc, m) => acc + m.amount, 0);
-  const dayCashOut = dayMovements.filter((m) => m.movement_type !== 'ingreso').reduce((acc, m) => acc + m.amount, 0);
+  const getMovType = (m: CashMovement) => m.movement_type || (m as any).type || 'egreso';
+  const dayCashIn = dayMovements
+    .filter((m) => getMovType(m) === 'ingreso')
+    .reduce((acc, m) => acc + toNum(m.amount), 0);
+  const dayCashOut = dayMovements
+    .filter((m) => getMovType(m) !== 'ingreso')
+    .reduce((acc, m) => acc + toNum(m.amount), 0);
 
   // Fondos iniciales de los turnos abiertos en la fecha
-  const daySessions = cashSessions.filter((s) => {
-    const sessDateStr = getLocalDateStr(new Date(s.opened_at));
+  const daySessions = safeCashSessions.filter((s) => {
+    if (!s) return false;
+    const sessDateStr = getLocalDateStr(s.opened_at || s.created_at);
     return sessDateStr === reconciliationDate;
   });
-  const dayOpeningFloat = daySessions.reduce((acc, s) => acc + s.opening_float, 0);
+  const dayOpeningFloat = daySessions.reduce((acc, s) => acc + toNum(s.opening_float), 0);
 
   // Efectivo físico esperado en gaveta
   const expectedPhysicalCash = dayOpeningFloat + cashTotal + dayCashIn - dayCashOut;
-  const actualPhysicalCounted = countedPhysicalInput === '' ? expectedPhysicalCash : parseFloat(countedPhysicalInput) || 0;
-  const cashDifference = actualPhysicalCounted - expectedPhysicalCash;
+  const actualPhysicalCounted = countedPhysicalInput === '' ? expectedPhysicalCash : toNum(countedPhysicalInput, 0);
+  const cashDifference = Number((actualPhysicalCounted - expectedPhysicalCash).toFixed(2));
 
   // Filtrado de ventas del día por medio de pago seleccionado
   const filteredDaySales = daySales.filter((s) => {
@@ -132,8 +168,8 @@ export const CashRegister: React.FC = () => {
         { 'Tipo de Registro': 'MEDIO DE PAGO', 'Concepto': 'VENTAS EN TARJETA', 'Detalle': 'Tarjetas de débito y crédito', 'Transacciones': cardSales.length, 'Monto Total ($)': cardTotal },
         { 'Tipo de Registro': 'CONSOLIDADO', 'Concepto': 'TOTAL DE LOS TRES MÉTODOS UNIDOS', 'Detalle': 'Total Facturación Diaria Recaudada', 'Transacciones': daySales.length, 'Monto Total ($)': grandTotalAllMethods },
         { 'Tipo de Registro': 'ARQUEO EFECTIVO', 'Concepto': 'Fondo Inicial de Turnos', 'Detalle': 'Fondo de apertura de cajeros', 'Transacciones': daySessions.length, 'Monto Total ($)': dayOpeningFloat },
-        { 'Tipo de Registro': 'ARQUEO EFECTIVO', 'Concepto': 'Ingresos Manuales Efectivo', 'Detalle': 'Reposiciones o ingresos varios', 'Transacciones': dayMovements.filter(m => m.movement_type === 'ingreso').length, 'Monto Total ($)': dayCashIn },
-        { 'Tipo de Registro': 'ARQUEO EFECTIVO', 'Concepto': 'Egresos / Gastos Menores', 'Detalle': 'Salidas justificadas de gaveta', 'Transacciones': dayMovements.filter(m => m.movement_type !== 'ingreso').length, 'Monto Total ($)': dayCashOut },
+        { 'Tipo de Registro': 'ARQUEO EFECTIVO', 'Concepto': 'Ingresos Manuales Efectivo', 'Detalle': 'Reposiciones o ingresos varios', 'Transacciones': dayMovements.filter((m) => getMovType(m) === 'ingreso').length, 'Monto Total ($)': dayCashIn },
+        { 'Tipo de Registro': 'ARQUEO EFECTIVO', 'Concepto': 'Egresos / Gastos Menores', 'Detalle': 'Salidas justificadas de gaveta', 'Transacciones': dayMovements.filter((m) => getMovType(m) !== 'ingreso').length, 'Monto Total ($)': dayCashOut },
         { 'Tipo de Registro': 'ARQUEO EFECTIVO', 'Concepto': 'EFECTIVO TEÓRICO ESPERADO', 'Detalle': 'Fondo + Ventas Efectivo + Ingresos - Egresos', 'Transacciones': '-', 'Monto Total ($)': expectedPhysicalCash },
         { 'Tipo de Registro': 'ARQUEO EFECTIVO', 'Concepto': 'CONTEO FÍSICO REAL', 'Detalle': 'Billetes y monedas en arqueo', 'Transacciones': '-', 'Monto Total ($)': actualPhysicalCounted },
         { 'Tipo de Registro': 'RESULTADO', 'Concepto': 'ESTADO DE CUADRE', 'Detalle': cashDifference === 0 ? 'CAJA CUADRADA' : cashDifference > 0 ? 'SOBRANTE' : 'FALTANTE', 'Transacciones': '-', 'Monto Total ($)': cashDifference },
@@ -199,7 +235,7 @@ export const CashRegister: React.FC = () => {
       sortable: true,
       render: (s) => (
         <span className="font-mono font-bold text-slate-900 dark:text-white text-xs">
-          {s.session_number}
+          {s.session_number || 'TUR-0000'}
         </span>
       ),
     },
@@ -208,7 +244,7 @@ export const CashRegister: React.FC = () => {
       header: 'Cajero Responsable',
       render: (s) => (
         <span className="font-medium text-slate-700 dark:text-slate-200 text-xs">
-          {s.user_name || 'Cajero'}
+          {s.user_name || (s as any).cashier_name || 'Cajero'}
         </span>
       ),
     },
@@ -218,7 +254,7 @@ export const CashRegister: React.FC = () => {
       sortable: true,
       render: (s) => (
         <span className="text-xs text-slate-500">
-          {new Date(s.opened_at).toLocaleString('es-EC')}
+          {formatDateTimeEC(s.opened_at || s.created_at)}
         </span>
       ),
     },
@@ -226,7 +262,7 @@ export const CashRegister: React.FC = () => {
       key: 'opening_float',
       header: 'Fondo Inicial',
       render: (s) => (
-        <span className="font-mono text-xs">${s.opening_float.toFixed(2)}</span>
+        <span className="font-mono text-xs">${formatMoney(s.opening_float)}</span>
       ),
     },
     {
@@ -234,7 +270,7 @@ export const CashRegister: React.FC = () => {
       header: 'Ventas Efectivo',
       render: (s) => (
         <span className="font-mono text-emerald-600 font-bold text-xs">
-          ${s.cash_sales_total.toFixed(2)}
+          ${formatMoney(s.cash_sales_total)}
         </span>
       ),
     },
@@ -243,7 +279,7 @@ export const CashRegister: React.FC = () => {
       header: 'Efectivo Esperado',
       render: (s) => (
         <span className="font-mono font-bold text-slate-900 dark:text-white text-xs">
-          ${s.expected_cash.toFixed(2)}
+          ${formatMoney(s.expected_cash)}
         </span>
       ),
     },
@@ -252,7 +288,7 @@ export const CashRegister: React.FC = () => {
       header: 'Conteo Real',
       render: (s) => (
         <span className="font-mono text-xs">
-          {s.actual_counted_cash !== undefined ? `$${s.actual_counted_cash.toFixed(2)}` : 'En curso'}
+          {s.actual_counted_cash != null ? `$${formatMoney(s.actual_counted_cash)}` : 'En curso'}
         </span>
       ),
     },
@@ -260,8 +296,9 @@ export const CashRegister: React.FC = () => {
       key: 'difference',
       header: 'Diferencia (Arqueo)',
       render: (s) => {
-        if (s.difference === undefined) return <span className="text-slate-400">-</span>;
-        const diff = s.difference;
+        const rawDiff = s.difference ?? (s as any).cash_difference;
+        if (rawDiff === undefined || rawDiff === null) return <span className="text-slate-400">-</span>;
+        const diff = toNum(rawDiff, 0);
         return (
           <span
             className={`font-mono font-bold text-xs ${
@@ -276,11 +313,14 @@ export const CashRegister: React.FC = () => {
     {
       key: 'status',
       header: 'Estado',
-      render: (s) => (
-        <Badge variant={s.status === 'abierta' ? 'info' : s.status === 'cerrada' ? 'neutral' : 'warning'}>
-          {s.status.toUpperCase()}
-        </Badge>
-      ),
+      render: (s) => {
+        const status = s.status || 'abierta';
+        return (
+          <Badge variant={status === 'abierta' ? 'info' : status === 'cerrada' ? 'neutral' : 'warning'}>
+            {status.toUpperCase()}
+          </Badge>
+        );
+      },
     },
   ];
 
@@ -291,7 +331,7 @@ export const CashRegister: React.FC = () => {
       sortable: true,
       render: (s) => (
         <span className="font-mono font-bold text-slate-900 dark:text-white text-xs">
-          {s.sale_number}
+          {s.sale_number || 'VTA-0000'}
         </span>
       ),
     },
@@ -301,7 +341,7 @@ export const CashRegister: React.FC = () => {
       sortable: true,
       render: (s) => (
         <span className="text-xs text-slate-500 font-mono">
-          {new Date(s.created_at).toLocaleTimeString('es-EC')}
+          {formatTimeEC(s.created_at)}
         </span>
       ),
     },
@@ -310,7 +350,7 @@ export const CashRegister: React.FC = () => {
       header: 'Cliente',
       render: (s) => (
         <span className="text-xs font-medium text-slate-800 dark:text-slate-200">
-          {s.customer_name}
+          {s.customer_name || 'CONSUMIDOR FINAL'}
         </span>
       ),
     },
@@ -318,9 +358,10 @@ export const CashRegister: React.FC = () => {
       key: 'payment_method',
       header: 'Método de Pago',
       render: (s) => {
-        const isCash = s.payment_method === 'efectivo';
-        const isTransfer = s.payment_method === 'transferencia';
-        const isCard = s.payment_method === 'tarjeta';
+        const method = s.payment_method || 'efectivo';
+        const isCash = method === 'efectivo';
+        const isTransfer = method === 'transferencia';
+        const isCard = method === 'tarjeta';
         return (
           <span
             className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider border ${
@@ -333,7 +374,7 @@ export const CashRegister: React.FC = () => {
                 : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
             }`}
           >
-            {s.payment_method}
+            {method}
           </span>
         );
       },
@@ -343,7 +384,7 @@ export const CashRegister: React.FC = () => {
       header: 'Subtotal ($)',
       render: (s) => (
         <span className="font-mono text-xs text-slate-600 dark:text-slate-300">
-          ${(s.subtotal_0 + s.subtotal_iva).toFixed(2)}
+          ${formatMoney(toNum(s.subtotal_0 ?? s.subtotal_iva_0) + toNum(s.subtotal_iva ?? s.subtotal_iva_15))}
         </span>
       ),
     },
@@ -352,7 +393,7 @@ export const CashRegister: React.FC = () => {
       header: 'IVA 15% ($)',
       render: (s) => (
         <span className="font-mono text-xs text-slate-500">
-          ${s.iva_amount.toFixed(2)}
+          ${formatMoney(s.iva_amount ?? s.tax_amount)}
         </span>
       ),
     },
@@ -362,7 +403,7 @@ export const CashRegister: React.FC = () => {
       sortable: true,
       render: (s) => (
         <span className="font-mono font-extrabold text-xs text-slate-900 dark:text-white">
-          ${s.total_amount.toFixed(2)}
+          ${formatMoney(s.total_amount ?? s.total)}
         </span>
       ),
     },
@@ -422,7 +463,7 @@ export const CashRegister: React.FC = () => {
                   size="sm"
                   icon={<Lock className="w-3.5 h-3.5" />}
                   onClick={() => {
-                    setCountedCash(activeSession.expected_cash);
+                    setCountedCash(toNum(activeSession.expected_cash));
                     setIsCloseShiftModalOpen(true);
                   }}
                 >
@@ -447,7 +488,7 @@ export const CashRegister: React.FC = () => {
           }`}
         >
           <Wallet className="w-4 h-4" />
-          <span>Turnos de Operación ({cashSessions.length})</span>
+          <span>Turnos de Operación ({safeCashSessions.length})</span>
         </button>
 
         <button
@@ -473,16 +514,16 @@ export const CashRegister: React.FC = () => {
           {/* Banner de Estado del Turno Activo */}
           {activeSession ? (
             <div className="rounded-xl bg-white dark:bg-slate-900 p-5 border border-slate-200 dark:border-slate-800 shadow-subtle space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-blue-500 animate-pulse" />
                   <h3 className="font-bold text-sm text-slate-900 dark:text-white uppercase tracking-wider">
-                    Turno en Operación: {activeSession.session_number}
+                    Turno en Operación: {activeSession.session_number || 'TUR-0000'}
                   </h3>
                   <Badge variant="info">ACTIVO</Badge>
                 </div>
                 <span className="text-xs text-slate-500">
-                  Apertura: {new Date(activeSession.opened_at).toLocaleTimeString('es-EC')} • Responsable: {activeSession.user_name}
+                  Apertura: {formatTimeEC(activeSession.opened_at || activeSession.created_at)} • Responsable: {activeSession.user_name || (activeSession as any).cashier_name || 'Cajero'}
                 </span>
               </div>
 
@@ -490,28 +531,28 @@ export const CashRegister: React.FC = () => {
                 <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                   <span className="text-slate-400 block text-[10px] font-bold uppercase">Fondo Inicial</span>
                   <span className="text-base font-extrabold font-mono text-slate-900 dark:text-white">
-                    ${activeSession.opening_float.toFixed(2)}
+                    ${formatMoney(activeSession.opening_float)}
                   </span>
                 </div>
 
                 <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                   <span className="text-slate-400 block text-[10px] font-bold uppercase">Ventas Efectivo</span>
                   <span className="text-base font-extrabold font-mono text-emerald-600">
-                    +${activeSession.cash_sales_total.toFixed(2)}
+                    +${formatMoney(activeSession.cash_sales_total)}
                   </span>
                 </div>
 
                 <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                   <span className="text-slate-400 block text-[10px] font-bold uppercase">Ventas Tarjeta / Transf.</span>
                   <span className="text-base font-extrabold font-mono text-blue-600">
-                    ${(activeSession.card_sales_total + activeSession.transfer_sales_total).toFixed(2)}
+                    ${formatMoney(toNum(activeSession.card_sales_total) + toNum(activeSession.transfer_sales_total))}
                   </span>
                 </div>
 
                 <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                   <span className="text-slate-400 block text-[10px] font-bold uppercase">Egresos / Gastos Menores</span>
                   <span className="text-base font-extrabold font-mono text-rose-600">
-                    -${activeSession.outflows_total.toFixed(2)}
+                    -${formatMoney(activeSession.outflows_total)}
                   </span>
                 </div>
 
@@ -520,10 +561,41 @@ export const CashRegister: React.FC = () => {
                     Efectivo Teórico en Gaveta
                   </span>
                   <span className="text-lg font-black font-mono text-emerald-700 dark:text-emerald-300">
-                    ${activeSession.expected_cash.toFixed(2)}
+                    ${formatMoney(activeSession.expected_cash)}
                   </span>
                 </div>
               </div>
+
+              {activeMovements.length > 0 && (
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Movimientos registrados en este turno ({activeMovements.length})
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {activeMovements.slice(0, 6).map((m) => {
+                      const isInflow = getMovType(m) === 'ingreso';
+                      return (
+                        <div
+                          key={m.id}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-800 dark:text-slate-200 truncate">{m.reason}</p>
+                            <span className="text-[10px] text-slate-400">{formatTimeEC(m.created_at)}</span>
+                          </div>
+                          <span
+                            className={`font-mono font-bold shrink-0 ${
+                              isInflow ? 'text-emerald-600' : 'text-rose-600'
+                            }`}
+                          >
+                            {isInflow ? '+' : '-'}${formatMoney(m.amount)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div className="p-6 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2">
@@ -544,7 +616,7 @@ export const CashRegister: React.FC = () => {
             </h3>
             <DataTable
               columns={sessionColumns}
-              data={cashSessions}
+              data={safeCashSessions}
               searchPlaceholder="Buscar por turno o cajero..."
               searchableKeys={['session_number', 'user_name']}
               emptyMessage="No se han registrado turnos de caja."
@@ -964,7 +1036,7 @@ export const CashRegister: React.FC = () => {
               Efectivo Esperado según Sistema:
             </span>
             <span className="font-mono text-base font-extrabold text-slate-900 dark:text-white">
-              ${activeSession?.expected_cash.toFixed(2)}
+              ${formatMoney(activeSession?.expected_cash)}
             </span>
           </div>
 
@@ -988,12 +1060,12 @@ export const CashRegister: React.FC = () => {
               <span className="font-semibold">Diferencia Estimada:</span>
               <span
                 className={`font-mono font-bold text-sm ${
-                  Number((countedCash - activeSession.expected_cash).toFixed(2)) === 0
+                  Number((toNum(countedCash) - toNum(activeSession.expected_cash)).toFixed(2)) === 0
                     ? 'text-emerald-600'
                     : 'text-rose-600'
                 }`}
               >
-                ${(countedCash - activeSession.expected_cash).toFixed(2)}
+                ${(toNum(countedCash) - toNum(activeSession.expected_cash)).toFixed(2)}
               </span>
             </div>
           )}

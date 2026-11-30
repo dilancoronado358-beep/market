@@ -290,7 +290,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           try {
             const session = db.closeCashSession(sessionId, counted, notes, supervisorId, currentUserId, currentUserName);
             setSnapshot(db.getSnapshot());
-            toast.info(`Turno de caja ${session.session_number} cerrado. Diferencia: $${session.difference?.toFixed(2)}`);
+            toast.info(`Turno de caja ${session.session_number} cerrado. Diferencia: $${Number(session.difference ?? 0).toFixed(2)}`);
             return session;
           } catch (e: any) {
             toast.error(e.message || 'Error al cerrar turno de caja');
