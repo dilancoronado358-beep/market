@@ -48,14 +48,16 @@ DO $$ BEGIN
     ALTER TABLE stores ALTER COLUMN code TYPE VARCHAR(50);
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
--- Registrar Tienda Matriz por defecto (ID estable del sistema, sin colisión si ya existía MATRIZ-001)
+-- Registrar Tienda Matriz única (ID estable del sistema) y consolidar cualquier duplicado previo de MATRIZ-001 / MATRIZ-PRI
 DO $$
+DECLARE
+    dup_id UUID;
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM stores WHERE id = '10000000-0000-0000-0000-000000000001') THEN
         INSERT INTO stores (id, code, name, trade_name, ruc, address, phone, email, establishment_code, emission_point_code, is_active)
         VALUES (
             '10000000-0000-0000-0000-000000000001',
-            CASE WHEN EXISTS (SELECT 1 FROM stores WHERE code = 'MATRIZ-001') THEN 'MATRIZ-PRI' ELSE 'MATRIZ-001' END,
+            CASE WHEN EXISTS (SELECT 1 FROM stores WHERE code = 'MATRIZ-001') THEN 'MATRIZ-TMP' ELSE 'MATRIZ-001' END,
             'ERP / POS Ecuador',
             'ERP / POS ECUADOR',
             '1790012345001',
@@ -68,6 +70,25 @@ BEGIN
         )
         ON CONFLICT DO NOTHING;
     END IF;
+
+    -- Reasignar y eliminar cualquier fila duplicada de Matriz (ej. antiguo MATRIZ-001 con UUID aleatorio)
+    FOR dup_id IN
+        SELECT id FROM stores
+        WHERE id <> '10000000-0000-0000-0000-000000000001'
+          AND code IN ('MATRIZ-001', 'MATRIZ-PRI')
+    LOOP
+        UPDATE profiles SET store_id = '10000000-0000-0000-0000-000000000001' WHERE store_id = dup_id;
+        IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'system_settings') THEN
+            DELETE FROM system_settings WHERE store_id = dup_id;
+        END IF;
+        DELETE FROM stores WHERE id = dup_id;
+    END LOOP;
+
+    -- Dejar el código oficial MATRIZ-001 en la fila canónica única
+    UPDATE stores
+    SET code = 'MATRIZ-001'
+    WHERE id = '10000000-0000-0000-0000-000000000001'
+      AND code <> 'MATRIZ-001';
 END $$;
 
 -- ------------------------------------------------------------------------------

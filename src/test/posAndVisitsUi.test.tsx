@@ -401,6 +401,44 @@ describe('Pruebas E2E de Interfaz: Visitas de Proveedores y Buscador de Cliente 
 
       // 10. Verificar que la organización principal MATRIZ-001 está protegida contra eliminación
       await expect(db.deleteStore(DEFAULT_STORE_ID)).rejects.toThrow(/Matriz/i);
+
+      // 11. Verificar deduplicación automática de MATRIZ-001 (antiguo UUID aleatorio) vs MATRIZ-PRI (DEFAULT_STORE_ID)
+      const consolidated = (db as any).consolidateMatrizStores(
+        [
+          {
+            id: '99999999-9999-4999-8999-999999999999',
+            code: 'MATRIZ-001',
+            name: 'ERP / POS Ecuador',
+            trade_name: 'ERP / POS ECUADOR',
+            ruc: '1790012345001',
+            address: 'Quito',
+            phone: '099',
+            email: 'admin@erpposecuador.com',
+            establishment_code: '001',
+            emission_point_code: '001',
+            is_active: true,
+            created_at: new Date().toISOString(),
+          },
+          {
+            id: DEFAULT_STORE_ID,
+            code: 'MATRIZ-PRI',
+            name: 'ERP / POS Ecuador',
+            trade_name: 'ERP / POS ECUADOR',
+            ruc: '1790012345001',
+            address: 'Quito',
+            phone: '099',
+            email: 'admin@erpposecuador.com',
+            establishment_code: '001',
+            emission_point_code: '001',
+            is_active: true,
+            created_at: new Date().toISOString(),
+          },
+        ],
+        false
+      );
+      expect(consolidated.length).toBe(1);
+      expect(consolidated[0].id).toBe(DEFAULT_STORE_ID);
+      expect(consolidated[0].code).toBe('MATRIZ-001');
     } finally {
       localStorage.removeItem('erp_pos_ecuador_session');
       db.setActiveStore(DEFAULT_STORE_ID);

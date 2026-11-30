@@ -459,9 +459,7 @@ class DatabaseEngine {
         }
       : JSON.parse(JSON.stringify(cleanZeroData));
 
-    if (!baseData.stores.some((s) => s.id === DEFAULT_STORE_ID)) {
-      baseData.stores.unshift(JSON.parse(JSON.stringify(DEFAULT_STORE)));
-    }
+    baseData.stores = this.consolidateMatrizStores(baseData.stores, false);
 
     if (!baseData.settings.logo_url || baseData.settings.logo_url.includes('dtmqftcsr')) {
       baseData.settings.logo_url = DEFAULT_LOGO_URL;
@@ -533,6 +531,87 @@ class DatabaseEngine {
     } catch {
       // Ignorar
     }
+  }
+
+  // Consolida cualquier registro duplicado heredado de MATRIZ-001 / MATRIZ-PRI en el ID canónico DEFAULT_STORE_ID
+  private consolidateMatrizStores(storesList: Store[], cleanupRemote: boolean): Store[] {
+    const byId = new Map<string, Store>();
+    for (const st of storesList || []) {
+      if (!st?.id || this.deletedStoreIds.has(st.id)) continue;
+      byId.set(st.id, st);
+    }
+
+    const allUnique = Array.from(byId.values());
+    const legacyMatrizDuplicates = allUnique.filter(
+      (s) => s.id !== DEFAULT_STORE_ID && (s.code === 'MATRIZ-001' || s.code === 'MATRIZ-PRI')
+    );
+
+    const existingDefault = byId.get(DEFAULT_STORE_ID);
+    const canonicalMatriz: Store = existingDefault
+      ? {
+          ...existingDefault,
+          code: 'MATRIZ-001',
+        }
+      : legacyMatrizDuplicates[0]
+      ? {
+          ...legacyMatrizDuplicates[0],
+          id: DEFAULT_STORE_ID,
+          code: 'MATRIZ-001',
+        }
+      : JSON.parse(JSON.stringify(DEFAULT_STORE));
+
+    const otherStores = allUnique.filter(
+      (s) => s.id !== DEFAULT_STORE_ID && s.code !== 'MATRIZ-001' && s.code !== 'MATRIZ-PRI'
+    );
+
+    if (legacyMatrizDuplicates.length > 0) {
+      const dupIds = new Set(legacyMatrizDuplicates.map((d) => d.id));
+      for (const dupId of dupIds) {
+        this.markStoreDeleted(dupId);
+        if (this.storeSettings[dupId] && !this.storeSettings[DEFAULT_STORE_ID]) {
+          this.storeSettings[DEFAULT_STORE_ID] = { ...this.storeSettings[dupId], store_id: DEFAULT_STORE_ID };
+        }
+        delete this.storeSettings[dupId];
+      }
+
+      if (this.data?.profiles) {
+        this.data.profiles = this.data.profiles.map((p) =>
+          p.store_id && dupIds.has(p.store_id)
+            ? { ...p, store_id: DEFAULT_STORE_ID, store_name: canonicalMatriz.name }
+            : p
+        );
+      }
+
+      if (dupIds.has(this.activeStoreId)) {
+        this.activeStoreId = DEFAULT_STORE_ID;
+      }
+
+      if (cleanupRemote && isSupabaseConfigured && supabase) {
+        const sb = supabase;
+        void (async () => {
+          for (const dupId of dupIds) {
+            await this.execSupabase(
+              'Supabase migrate profiles from duplicate matriz',
+              sb.from('profiles').update({ store_id: DEFAULT_STORE_ID }).eq('store_id', dupId)
+            );
+            await this.execSupabase(
+              'Supabase delete duplicate matriz settings',
+              sb.from('system_settings').delete().eq('store_id', dupId)
+            );
+            await this.execSupabase(
+              'Supabase delete duplicate matriz store',
+              sb.from('stores').delete().eq('id', dupId)
+            );
+          }
+          await this.execSupabase(
+            'Supabase restore MATRIZ-001 code on default store',
+            sb.from('stores').update({ code: 'MATRIZ-001' }).eq('id', DEFAULT_STORE_ID)
+          );
+        })();
+      }
+    }
+
+    return [canonicalMatriz, ...otherStores];
   }
 
   private loadActiveStoreId(): string | null {
@@ -1507,10 +1586,7 @@ class DatabaseEngine {
           (s) => !remoteStoreIds.has(s.id) && !this.deletedStoreIds.has(s.id)
         );
         const mergedStores = [...remoteStores, ...localOnlyStores];
-        if (!mergedStores.some((s) => s.id === DEFAULT_STORE_ID)) {
-          mergedStores.unshift(JSON.parse(JSON.stringify(DEFAULT_STORE)));
-        }
-        this.data.stores = mergedStores;
+        this.data.stores = this.consolidateMatrizStores(mergedStores, true);
       }
 
       if (Array.isArray(cats) && cats.length > 0) this.data.categories = cats;

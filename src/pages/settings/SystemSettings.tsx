@@ -515,7 +515,7 @@ export const SystemSettings: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {stores.map((st) => {
                 const isActive = st.id === activeStoreId;
-                const isPrimaryMatriz = st.id === DEFAULT_STORE_ID || st.code === 'MATRIZ-001';
+                const isPrimaryMatriz = st.id === DEFAULT_STORE_ID;
                 const usersCount = profiles.filter(
                   (p) => (p.store_id || DEFAULT_STORE_ID) === st.id
                 ).length;
