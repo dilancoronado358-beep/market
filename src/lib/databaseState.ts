@@ -56,6 +56,46 @@ export function isMasterAdmin(user?: UserProfile | null, stores?: Store[]): bool
   return false;
 }
 
+export function getDaysRemaining(isoDate?: string | null, nowMs: number = Date.now()): number | null {
+  if (!isoDate) return null;
+  const targetMs = new Date(isoDate).getTime();
+  if (Number.isNaN(targetMs)) return null;
+  const diffMs = targetMs - nowMs;
+  if (diffMs <= 0) return 0;
+  return Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+}
+
+export function isStoreEffectivelySuspended(
+  store?: Store | null,
+  nowMs: number = Date.now()
+): { suspended: boolean; reason: string; expiredBySchedule: boolean } {
+  if (!store || store.id === DEFAULT_STORE_ID || store.code === 'MATRIZ-001') {
+    return { suspended: false, reason: '', expiredBySchedule: false };
+  }
+  if (store.is_active === false) {
+    return {
+      suspended: true,
+      reason:
+        store.suspension_reason?.trim() ||
+        'Esta organización ha sido desactivada temporalmente por falta de pago de mensualidad. Comuníquese con administración para reactivar el servicio.',
+      expiredBySchedule: false,
+    };
+  }
+  if (store.auto_deactivate_at) {
+    const expMs = new Date(store.auto_deactivate_at).getTime();
+    if (!Number.isNaN(expMs) && expMs <= nowMs) {
+      return {
+        suspended: true,
+        reason:
+          store.suspension_reason?.trim() ||
+          'El período de prueba o suscripción programado para esta organización ha finalizado. Comuníquese con administración para renovar y reactivar el acceso.',
+        expiredBySchedule: true,
+      };
+    }
+  }
+  return { suspended: false, reason: '', expiredBySchedule: false };
+}
+
 export const DEFAULT_STORE: Store = {
   id: DEFAULT_STORE_ID,
   code: 'MATRIZ-001',
@@ -776,13 +816,29 @@ class DatabaseEngine {
       emission_point_code: (store.emission_point_code || '001').slice(0, 3),
       is_active: store.is_active ?? true,
       logo_url: store.logo_url || DEFAULT_LOGO_URL,
+      announcement_enabled: Boolean(store.announcement_enabled),
+      announcement_text: store.announcement_text || null,
+      announcement_type: store.announcement_type || 'warning',
+      auto_deactivate_at: store.auto_deactivate_at || null,
+      suspension_reason: store.suspension_reason || null,
       updated_at: new Date().toISOString(),
     };
 
     let res = await this.execSupabaseResult('Supabase stores upsert', sb.from('stores').upsert(storePayload));
     if (!res.ok && isColumnMissingError(res.error)) {
-      const { logo_url: _omit, ...fallbackStorePayload } = storePayload;
-      res = await this.execSupabaseResult('Supabase stores upsert fallback', sb.from('stores').upsert(fallbackStorePayload));
+      const {
+        announcement_enabled: _a1,
+        announcement_text: _a2,
+        announcement_type: _a3,
+        auto_deactivate_at: _a4,
+        suspension_reason: _a5,
+        ...midPayload
+      } = storePayload;
+      res = await this.execSupabaseResult('Supabase stores upsert without control cols', sb.from('stores').upsert(midPayload));
+      if (!res.ok && isColumnMissingError(res.error)) {
+        const { logo_url: _omit, ...fallbackStorePayload } = midPayload;
+        res = await this.execSupabaseResult('Supabase stores upsert fallback', sb.from('stores').upsert(fallbackStorePayload));
+      }
     }
 
     if (res.ok) {
@@ -1564,23 +1620,39 @@ class DatabaseEngine {
 
       // 1. Sincronizar lista de organizaciones / tiendas (ignorando tiendas eliminadas)
       if (Array.isArray(storesData) && storesData.length > 0) {
+        const localStoresById = new Map(this.data.stores.map((s) => [s.id, s]));
         const remoteStores: Store[] = storesData
           .filter((st: any) => !this.deletedStoreIds.has(st.id))
-          .map((st: any) => ({
-            id: st.id,
-            code: st.code || 'MATRIZ-001',
-            name: st.name || 'ERP / POS Ecuador',
-            trade_name: st.trade_name || st.name || 'ERP / POS ECUADOR',
-            ruc: st.ruc || '1790012345001',
-            address: st.address || 'Ecuador',
-            phone: st.phone || '+593 2 254-8900',
-            email: st.email || 'administracion@erpposecuador.com',
-            establishment_code: st.establishment_code || '001',
-            emission_point_code: st.emission_point_code || '001',
-            logo_url: st.logo_url && !String(st.logo_url).includes('dtmqftcsr') ? st.logo_url : DEFAULT_LOGO_URL,
-            is_active: st.is_active ?? true,
-            created_at: st.created_at || new Date().toISOString(),
-          }));
+          .map((st: any) => {
+            const localSt = localStoresById.get(st.id);
+            return {
+              id: st.id,
+              code: st.code || 'MATRIZ-001',
+              name: st.name || 'ERP / POS Ecuador',
+              trade_name: st.trade_name || st.name || 'ERP / POS ECUADOR',
+              ruc: st.ruc || '1790012345001',
+              address: st.address || 'Ecuador',
+              phone: st.phone || '+593 2 254-8900',
+              email: st.email || 'administracion@erpposecuador.com',
+              establishment_code: st.establishment_code || '001',
+              emission_point_code: st.emission_point_code || '001',
+              logo_url: st.logo_url && !String(st.logo_url).includes('dtmqftcsr') ? st.logo_url : DEFAULT_LOGO_URL,
+              is_active: st.is_active ?? localSt?.is_active ?? true,
+              announcement_enabled:
+                st.announcement_enabled !== undefined ? Boolean(st.announcement_enabled) : localSt?.announcement_enabled,
+              announcement_text:
+                st.announcement_text !== undefined ? (st.announcement_text || '') : localSt?.announcement_text,
+              announcement_type:
+                st.announcement_type !== undefined
+                  ? (st.announcement_type as Store['announcement_type'])
+                  : localSt?.announcement_type,
+              auto_deactivate_at:
+                st.auto_deactivate_at !== undefined ? st.auto_deactivate_at : localSt?.auto_deactivate_at,
+              suspension_reason:
+                st.suspension_reason !== undefined ? st.suspension_reason : localSt?.suspension_reason,
+              created_at: st.created_at || new Date().toISOString(),
+            };
+          });
         const remoteStoreIds = new Set(remoteStores.map((s) => s.id));
         const localOnlyStores = this.data.stores.filter(
           (s) => !remoteStoreIds.has(s.id) && !this.deletedStoreIds.has(s.id)
@@ -2329,6 +2401,99 @@ class DatabaseEngine {
     );
     this.persist();
     return { deletedUsersCount };
+  }
+
+  public async updateStoreControl(
+    targetStoreId: string,
+    updates: {
+      is_active?: boolean;
+      announcement_enabled?: boolean;
+      announcement_text?: string;
+      announcement_type?: 'info' | 'warning' | 'danger';
+      auto_deactivate_at?: string | null;
+      suspension_reason?: string | null;
+    },
+    actorId: string = 'd0000000-0000-0000-0000-000000000001',
+    actorName: string = 'Administrador'
+  ): Promise<Store> {
+    const targetStore = this.data.stores.find((s) => s.id === targetStoreId);
+    if (!targetStore) {
+      throw new Error('Organización / tienda no encontrada.');
+    }
+    if (targetStore.id === DEFAULT_STORE_ID && updates.is_active === false) {
+      throw new Error('No se puede desactivar la organización principal Matriz (MATRIZ-001).');
+    }
+
+    const updatedStore: Store = {
+      ...targetStore,
+      is_active: updates.is_active !== undefined ? updates.is_active : targetStore.is_active,
+      announcement_enabled:
+        updates.announcement_enabled !== undefined ? updates.announcement_enabled : targetStore.announcement_enabled,
+      announcement_text:
+        updates.announcement_text !== undefined ? updates.announcement_text : targetStore.announcement_text,
+      announcement_type:
+        updates.announcement_type !== undefined ? updates.announcement_type : targetStore.announcement_type,
+      auto_deactivate_at:
+        updates.auto_deactivate_at !== undefined ? updates.auto_deactivate_at : targetStore.auto_deactivate_at,
+      suspension_reason:
+        updates.suspension_reason !== undefined ? updates.suspension_reason : targetStore.suspension_reason,
+    };
+
+    this.data.stores = this.data.stores.map((s) => (s.id === targetStoreId ? updatedStore : s));
+    this.persist();
+
+    const settings = this.storeSettings[targetStoreId] || this.buildSettingsFromStore(updatedStore);
+    await this.upsertStoreToSupabase(updatedStore, settings);
+
+    const statusDesc =
+      updatedStore.is_active === false
+        ? 'SUSPENDIDA'
+        : updatedStore.auto_deactivate_at
+        ? `ACTIVA (vence ${new Date(updatedStore.auto_deactivate_at).toLocaleDateString('es-EC')})`
+        : 'ACTIVA';
+
+    this.addAuditLog(
+      actorId,
+      actorName,
+      'CONTROL_SUSCRIPCION_ORGANIZACION',
+      'Organizaciones & Tiendas',
+      updatedStore.code,
+      `Control actualizado para ${updatedStore.name}: ${statusDesc}${updatedStore.announcement_enabled ? ' • Anuncio activo' : ''}`
+    );
+    this.persist();
+    return updatedStore;
+  }
+
+  public async broadcastAnnouncementToOtherStores(
+    params: {
+      enabled: boolean;
+      text: string;
+      type: 'info' | 'warning' | 'danger';
+      scheduleDays?: number | null;
+    },
+    actorId: string = 'd0000000-0000-0000-0000-000000000001',
+    actorName: string = 'Administrador'
+  ): Promise<number> {
+    const otherStores = this.data.stores.filter((s) => s.id !== DEFAULT_STORE_ID);
+    const autoDeactivateAt =
+      params.scheduleDays && params.scheduleDays > 0
+        ? new Date(Date.now() + params.scheduleDays * 24 * 60 * 60 * 1000).toISOString()
+        : undefined;
+
+    for (const st of otherStores) {
+      await this.updateStoreControl(
+        st.id,
+        {
+          announcement_enabled: params.enabled,
+          announcement_text: params.text,
+          announcement_type: params.type,
+          ...(autoDeactivateAt !== undefined ? { auto_deactivate_at: autoDeactivateAt } : {}),
+        },
+        actorId,
+        actorName
+      );
+    }
+    return otherStores.length;
   }
 
   // --- GESTIÓN DE PERFILES Y USUARIOS ---

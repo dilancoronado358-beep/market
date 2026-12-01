@@ -8,7 +8,14 @@ import { VisitsList } from '../pages/visits/VisitsList';
 import { CashRegister } from '../pages/cash/CashRegister';
 import { SystemSettings } from '../pages/settings/SystemSettings';
 import { UsersManagement } from '../pages/users/UsersManagement';
-import { db, DEFAULT_STORE_ID, isMasterAdmin } from '../lib/databaseState';
+import { AppShell } from '../components/layout/AppShell';
+import {
+  db,
+  DEFAULT_STORE_ID,
+  isMasterAdmin,
+  isStoreEffectivelySuspended,
+  getDaysRemaining,
+} from '../lib/databaseState';
 
 const renderWithProviders = (ui: React.ReactElement) =>
   render(
@@ -440,6 +447,98 @@ describe('Pruebas E2E de Interfaz: Visitas de Proveedores y Buscador de Cliente 
       expect(consolidated[0].id).toBe(DEFAULT_STORE_ID);
       expect(consolidated[0].code).toBe('MATRIZ-001');
     } finally {
+      localStorage.removeItem('erp_pos_ecuador_session');
+      db.setActiveStore(DEFAULT_STORE_ID);
+    }
+  });
+
+  it('Anuncios (15 días de prueba), desactivación manual y desactivación programada en otras organizaciones', async () => {
+    const masterAdmin = db.getSnapshot().profiles.find((p) => p.role === 'administrador' && isMasterAdmin(p))!;
+    localStorage.setItem('erp_pos_ecuador_session', JSON.stringify(masterAdmin));
+
+    const { store: tiendaPrueba, adminUser: adminPrueba } = await db.createStore(
+      {
+        name: 'Market Prueba 15D',
+        ruc: '1790055544001',
+        address: 'Guayaquil',
+      },
+      masterAdmin.id,
+      masterAdmin.full_name,
+      {
+        switchToNew: false,
+        initialAdmin: {
+          full_name: 'Laura Prueba',
+          email: `laura.prueba.${Date.now()}@market.ec`,
+          password: 'password123',
+        },
+      }
+    );
+
+    try {
+      // 1. Matriz publica anuncio de 15 días de prueba y programa corte en 15 días en todas las demás tiendas
+      const affected = await db.broadcastAnnouncementToOtherStores(
+        {
+          enabled: true,
+          text: 'Tienes 15 días de prueba gratuita. Comunícate para activar tu mensualidad.',
+          type: 'warning',
+          scheduleDays: 15,
+        },
+        masterAdmin.id,
+        masterAdmin.full_name
+      );
+      expect(affected).toBeGreaterThanOrEqual(1);
+
+      const updatedTrialStore = db.getStoreById(tiendaPrueba.id)!;
+      expect(updatedTrialStore.announcement_enabled).toBe(true);
+      expect(updatedTrialStore.announcement_text).toContain('15 días de prueba');
+      expect(getDaysRemaining(updatedTrialStore.auto_deactivate_at)).toBe(15);
+      expect(isStoreEffectivelySuspended(updatedTrialStore).suspended).toBe(false);
+
+      // 2. Verificar que el banner de anuncio aparece en AppShell para el usuario de esa organización
+      localStorage.setItem('erp_pos_ecuador_session', JSON.stringify(adminPrueba));
+      db.setActiveStore(tiendaPrueba.id);
+      const { unmount: unmountBanner } = renderWithProviders(
+        <AppShell currentRoute="dashboard" onNavigate={() => {}}>
+          <div>Contenido Tienda Prueba</div>
+        </AppShell>
+      );
+      expect(await screen.findByText(/Tienes 15 días de prueba gratuita/i)).toBeTruthy();
+      expect(screen.getByText(/Quedan 15 días/i)).toBeTruthy();
+      unmountBanner();
+
+      // 3. Desactivación manual por falta de pago -> queda suspendida inmediatamente
+      await db.updateStoreControl(
+        tiendaPrueba.id,
+        { is_active: false, suspension_reason: 'Mensualidad vencida' },
+        masterAdmin.id,
+        masterAdmin.full_name
+      );
+      const manualSusp = isStoreEffectivelySuspended(db.getStoreById(tiendaPrueba.id));
+      expect(manualSusp.suspended).toBe(true);
+      expect(manualSusp.expiredBySchedule).toBe(false);
+      expect(manualSusp.reason).toBe('Mensualidad vencida');
+
+      // 4. Reactivar y programar fecha en el pasado -> queda suspendida automáticamente por vencimiento
+      const pastIso = new Date(Date.now() - 60 * 1000).toISOString();
+      await db.updateStoreControl(
+        tiendaPrueba.id,
+        { is_active: true, auto_deactivate_at: pastIso },
+        masterAdmin.id,
+        masterAdmin.full_name
+      );
+      const autoSusp = isStoreEffectivelySuspended(db.getStoreById(tiendaPrueba.id));
+      expect(autoSusp.suspended).toBe(true);
+      expect(autoSusp.expiredBySchedule).toBe(true);
+
+      // 5. En Configuración como Matriz se ven los controles de Anuncio / Plan y Anuncios Masivos
+      localStorage.setItem('erp_pos_ecuador_session', JSON.stringify(masterAdmin));
+      db.setActiveStore(DEFAULT_STORE_ID);
+      const { unmount: unmountSettings } = renderWithProviders(<SystemSettings />);
+      expect(await screen.findByText(/Anuncios para las Demás Organizaciones/i)).toBeTruthy();
+      expect(screen.getByTitle(/Configurar anuncio, prueba o corte programado de "Market Prueba 15D"/i)).toBeTruthy();
+      unmountSettings();
+    } finally {
+      await db.deleteStore(tiendaPrueba.id, { deleteAssignedUsers: true }, masterAdmin.id, masterAdmin.full_name);
       localStorage.removeItem('erp_pos_ecuador_session');
       db.setActiveStore(DEFAULT_STORE_ID);
     }

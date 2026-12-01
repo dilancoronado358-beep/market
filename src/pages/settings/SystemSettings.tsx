@@ -2,7 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { useStore } from '../../context/StoreContext';
 import { useAuth } from '../../context/AuthContext';
 import { Store } from '../../types/database';
-import { DEFAULT_LOGO_URL, DEFAULT_STORE_ID } from '../../lib/databaseState';
+import {
+  DEFAULT_LOGO_URL,
+  DEFAULT_STORE_ID,
+  getDaysRemaining,
+  isStoreEffectivelySuspended,
+} from '../../lib/databaseState';
 import { Button } from '../../components/common/Button';
 import { Input } from '../../components/common/Input';
 import { Modal } from '../../components/common/Modal';
@@ -22,8 +27,28 @@ import {
   ArrowRightLeft,
   Eye,
   EyeOff,
+  Megaphone,
+  Power,
+  Clock,
+  CalendarClock,
 } from 'lucide-react';
 import { toast } from 'sonner';
+
+const DEFAULT_TRIAL_15_TEXT =
+  'Tienes 15 días de prueba gratuita en el sistema. Comunícate con administración para activar tu mensualidad y evitar la suspensión automática.';
+
+const toDateTimeLocalValue = (iso?: string | null): string => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+const addDaysToLocalInput = (days: number): string => {
+  const d = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+  return toDateTimeLocalValue(d.toISOString());
+};
 
 export const SystemSettings: React.FC = () => {
   const {
@@ -41,6 +66,8 @@ export const SystemSettings: React.FC = () => {
     resetStoreData,
     createStore,
     deleteStore,
+    updateStoreControl,
+    broadcastAnnouncementToOtherStores,
     setActiveStore,
   } = useStore();
   const { hasPermission, isMasterAdmin } = useAuth();
@@ -67,6 +94,76 @@ export const SystemSettings: React.FC = () => {
   const [storeToDelete, setStoreToDelete] = useState<Store | null>(null);
   const [deleteOrgUsers, setDeleteOrgUsers] = useState(true);
   const [isDeletingOrg, setIsDeletingOrg] = useState(false);
+
+  // Difusión de anuncios a otras organizaciones (exclusivo Matriz)
+  const [broadcastText, setBroadcastText] = useState(DEFAULT_TRIAL_15_TEXT);
+  const [broadcastType, setBroadcastType] = useState<'info' | 'warning' | 'danger'>('warning');
+  const [broadcastScheduleDays, setBroadcastScheduleDays] = useState<string>('');
+  const [isBroadcasting, setIsBroadcasting] = useState(false);
+
+  // Modal Control de Anuncio, Prueba & Suspensión por Organización (exclusivo Matriz)
+  const [controlStore, setControlStore] = useState<Store | null>(null);
+  const [ctrlActive, setCtrlActive] = useState(true);
+  const [ctrlAnnouncementEnabled, setCtrlAnnouncementEnabled] = useState(false);
+  const [ctrlAnnouncementText, setCtrlAnnouncementText] = useState(DEFAULT_TRIAL_15_TEXT);
+  const [ctrlAnnouncementType, setCtrlAnnouncementType] = useState<'info' | 'warning' | 'danger'>('warning');
+  const [ctrlAutoDeactivateLocal, setCtrlAutoDeactivateLocal] = useState('');
+  const [ctrlSuspensionReason, setCtrlSuspensionReason] = useState('');
+  const [isSavingControl, setIsSavingControl] = useState(false);
+
+  const openControlModal = (st: Store) => {
+    setControlStore(st);
+    setCtrlActive(st.is_active !== false);
+    setCtrlAnnouncementEnabled(Boolean(st.announcement_enabled));
+    setCtrlAnnouncementText(st.announcement_text || DEFAULT_TRIAL_15_TEXT);
+    setCtrlAnnouncementType(st.announcement_type || 'warning');
+    setCtrlAutoDeactivateLocal(toDateTimeLocalValue(st.auto_deactivate_at));
+    setCtrlSuspensionReason(
+      st.suspension_reason ||
+        'Servicio suspendido por falta de pago de mensualidad. Comuníquese con administración para reactivar.'
+    );
+  };
+
+  const handleSaveStoreControl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!controlStore) return;
+    setIsSavingControl(true);
+    try {
+      const isoSchedule = ctrlAutoDeactivateLocal
+        ? new Date(ctrlAutoDeactivateLocal).toISOString()
+        : null;
+      await updateStoreControl(controlStore.id, {
+        is_active: ctrlActive,
+        announcement_enabled: ctrlAnnouncementEnabled,
+        announcement_text: ctrlAnnouncementText.trim(),
+        announcement_type: ctrlAnnouncementType,
+        auto_deactivate_at: isoSchedule,
+        suspension_reason: ctrlSuspensionReason.trim() || null,
+      });
+      setControlStore(null);
+    } finally {
+      setIsSavingControl(false);
+    }
+  };
+
+  const handleBroadcastAnnouncement = async (enabled: boolean) => {
+    if (enabled && !broadcastText.trim()) {
+      toast.error('Escribe el texto del anuncio antes de publicarlo.');
+      return;
+    }
+    setIsBroadcasting(true);
+    try {
+      const parsedDays = broadcastScheduleDays ? parseInt(broadcastScheduleDays, 10) : null;
+      await broadcastAnnouncementToOtherStores({
+        enabled,
+        text: broadcastText.trim(),
+        type: broadcastType,
+        scheduleDays: enabled && parsedDays && parsedDays > 0 ? parsedDays : null,
+      });
+    } finally {
+      setIsBroadcasting(false);
+    }
+  };
 
   // Formulario Modo 1: Reiniciar Tienda Actual a 0
   const [resetConfirmText, setResetConfirmText] = useState('');
@@ -512,39 +609,100 @@ export const SystemSettings: React.FC = () => {
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3">
               {stores.map((st) => {
                 const isActive = st.id === activeStoreId;
                 const isPrimaryMatriz = st.id === DEFAULT_STORE_ID;
                 const usersCount = profiles.filter(
                   (p) => (p.store_id || DEFAULT_STORE_ID) === st.id
                 ).length;
+                const suspState = isStoreEffectivelySuspended(st);
+                const daysLeft = !isPrimaryMatriz ? getDaysRemaining(st.auto_deactivate_at) : null;
                 return (
                   <div
                     key={st.id}
-                    className={`p-4 rounded-xl border transition-all flex items-center justify-between gap-3 ${
-                      isActive
+                    className={`p-4 rounded-xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      suspState.suspended
+                        ? 'bg-rose-50/50 dark:bg-rose-950/20 border-rose-300 dark:border-rose-900'
+                        : isActive
                         ? 'bg-brand-50/50 dark:bg-brand-950/30 border-brand-300 dark:border-brand-800'
                         : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
                     }`}
                   >
-                    <div className="min-w-0 space-y-0.5">
+                    <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-bold text-xs text-slate-900 dark:text-white truncate">
                           {st.name}
                         </span>
                         {isPrimaryMatriz && <Badge variant="success">MATRIZ</Badge>}
                         {isActive && <Badge variant="info">EN VISTA</Badge>}
+                        {!isPrimaryMatriz &&
+                          (suspState.suspended ? (
+                            <Badge variant="danger">
+                              {suspState.expiredBySchedule ? 'VENCIDA (AUTO)' : 'DESACTIVADA'}
+                            </Badge>
+                          ) : daysLeft !== null ? (
+                            <Badge variant={daysLeft <= 3 ? 'danger' : 'warning'}>
+                              ACTIVA · {daysLeft === 0 ? 'Vence hoy' : `${daysLeft}d restantes`}
+                            </Badge>
+                          ) : (
+                            <Badge variant="success">ACTIVA</Badge>
+                          ))}
                       </div>
                       <p className="text-[11px] text-slate-500 font-mono">
                         {st.code} • RUC: {st.ruc}
+                        {!isPrimaryMatriz && st.auto_deactivate_at && (
+                          <span> · Corte: {new Date(st.auto_deactivate_at).toLocaleDateString('es-EC')}</span>
+                        )}
                       </p>
                       <p className="text-[11px] text-slate-400 flex items-center gap-1">
                         <Users className="w-3 h-3" /> {usersCount} usuario{usersCount === 1 ? '' : 's'} asignado{usersCount === 1 ? '' : 's'}
                       </p>
+                      {!isPrimaryMatriz && st.announcement_enabled && st.announcement_text && (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-2 py-1 rounded-md flex items-center gap-1.5 max-w-xl">
+                          <Megaphone className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{st.announcement_text}</span>
+                        </p>
+                      )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {!isPrimaryMatriz && (
+                        <>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            icon={<Megaphone className="w-3.5 h-3.5" />}
+                            onClick={() => openControlModal(st)}
+                            title={`Configurar anuncio, prueba o corte programado de "${st.name}"`}
+                          >
+                            Anuncio / Plan
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={suspState.suspended ? 'primary' : 'secondary'}
+                            icon={<Power className="w-3.5 h-3.5" />}
+                            onClick={() => {
+                              const reactivating = suspState.suspended;
+                              void updateStoreControl(st.id, {
+                                is_active: reactivating,
+                                // Si estaba vencida por fecha y la reactivas manualmente, limpiar fecha vencida
+                                ...(reactivating && suspState.expiredBySchedule ? { auto_deactivate_at: null } : {}),
+                              });
+                            }}
+                            title={
+                              suspState.suspended
+                                ? `Reactivar organización "${st.name}"`
+                                : `Desactivar organización "${st.name}" por falta de pago`
+                            }
+                          >
+                            {suspState.suspended ? 'Activar' : 'Desactivar'}
+                          </Button>
+                        </>
+                      )}
+
                       {!isActive ? (
                         <Button
                           type="button"
@@ -580,6 +738,111 @@ export const SystemSettings: React.FC = () => {
                   </div>
                 );
               })}
+            </div>
+          </div>
+
+          {/* Panel de Anuncios Masivos para Demás Organizaciones (Prueba 15 días / Mensualidad) */}
+          <div className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <Megaphone className="w-4 h-4 text-amber-500" />
+                  Anuncios para las Demás Organizaciones (Prueba 15 días / Mensualidad)
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Publica un aviso visible en la barra superior de todas las demás tiendas (o personalízalo por tienda con el botón &ldquo;Anuncio / Plan&rdquo;).
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBroadcastText(DEFAULT_TRIAL_15_TEXT);
+                    setBroadcastType('warning');
+                    setBroadcastScheduleDays('15');
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[11px] font-bold cursor-pointer transition-colors"
+                >
+                  Plantilla: 15 días de prueba
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBroadcastText(
+                      'Recordatorio: tu mensualidad está próxima a vencer. Realiza el pago para mantener tu organización activa sin interrupciones.'
+                    );
+                    setBroadcastType('info');
+                    setBroadcastScheduleDays('');
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-[11px] font-bold cursor-pointer transition-colors"
+                >
+                  Plantilla: Recordatorio de pago
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3 text-xs">
+              <textarea
+                rows={2}
+                value={broadcastText}
+                onChange={(e) => setBroadcastText(e.target.value)}
+                placeholder="Ej: Tienes 15 días de prueba gratuita..."
+                className="input-field"
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Color / Tipo de Anuncio
+                  </label>
+                  <select
+                    value={broadcastType}
+                    onChange={(e) => setBroadcastType(e.target.value as 'info' | 'warning' | 'danger')}
+                    className="input-field"
+                  >
+                    <option value="warning">Aviso / Prueba (Ámbar)</option>
+                    <option value="info">Informativo (Azul)</option>
+                    <option value="danger">Urgente / Próximo Corte (Rojo)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Programar Desactivación Automática (opcional)
+                  </label>
+                  <select
+                    value={broadcastScheduleDays}
+                    onChange={(e) => setBroadcastScheduleDays(e.target.value)}
+                    className="input-field"
+                  >
+                    <option value="">Mantener fecha actual de cada tienda</option>
+                    <option value="15">Desactivar automáticamente en 15 días (Prueba)</option>
+                    <option value="30">Desactivar automáticamente en 30 días (Mensualidad)</option>
+                    <option value="7">Desactivar automáticamente en 7 días</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  icon={<Megaphone className="w-3.5 h-3.5" />}
+                  isLoading={isBroadcasting}
+                  onClick={() => void handleBroadcastAnnouncement(true)}
+                >
+                  Publicar Anuncio en Otras Organizaciones
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={isBroadcasting}
+                  onClick={() => void handleBroadcastAnnouncement(false)}
+                >
+                  Ocultar Anuncio en Todas
+                </Button>
+              </div>
             </div>
           </div>
         </div>
@@ -828,6 +1091,189 @@ export const SystemSettings: React.FC = () => {
             </form>
           )}
         </div>
+        </Modal>
+      )}
+
+      {/* Modal Control de Anuncio, Prueba & Desactivación Programada por Organización (solo Matriz) */}
+      {isMasterAdmin && controlStore && (
+        <Modal
+          isOpen={!!controlStore}
+          onClose={() => !isSavingControl && setControlStore(null)}
+          title={`Control de Plan y Anuncio: ${controlStore.name}`}
+          subtitle={`${controlStore.code} • RUC: ${controlStore.ruc}`}
+          maxWidth="2xl"
+        >
+          <form onSubmit={handleSaveStoreControl} className="space-y-4 py-1 text-xs">
+            {/* Estado Activa / Suspendida */}
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <Power className="w-4 h-4 text-brand-600" />
+                    Estado de Acceso de la Organización
+                  </span>
+                  <p className="text-[11px] text-slate-500">
+                    Si la desactivas, sus usuarios quedarán bloqueados inmediatamente hasta que vuelvas a activarla.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCtrlActive(!ctrlActive)}
+                  className={`px-3.5 py-1.5 rounded-lg font-extrabold text-xs cursor-pointer transition-colors ${
+                    ctrlActive
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      : 'bg-rose-600 text-white hover:bg-rose-700'
+                  }`}
+                >
+                  {ctrlActive ? 'ACTIVA' : 'DESACTIVADA'}
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Mensaje mostrado si está desactivada o vencida
+                </label>
+                <input
+                  type="text"
+                  value={ctrlSuspensionReason}
+                  onChange={(e) => setCtrlSuspensionReason(e.target.value)}
+                  className="input-field"
+                  placeholder="Ej: Mensualidad pendiente de pago. Comuníquese al 099..."
+                />
+              </div>
+            </div>
+
+            {/* Desactivación Programada */}
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <CalendarClock className="w-4 h-4 text-amber-600" />
+                  Desactivación Automática Programada
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCtrlAutoDeactivateLocal(addDaysToLocalInput(15));
+                      setCtrlActive(true);
+                      setCtrlAnnouncementEnabled(true);
+                      if (!ctrlAnnouncementText.trim()) setCtrlAnnouncementText(DEFAULT_TRIAL_15_TEXT);
+                    }}
+                    className="px-2 py-1 rounded bg-amber-100 hover:bg-amber-200 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[11px] font-bold cursor-pointer"
+                  >
+                    +15 días (Prueba)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCtrlAutoDeactivateLocal(addDaysToLocalInput(30));
+                      setCtrlActive(true);
+                    }}
+                    className="px-2 py-1 rounded bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold cursor-pointer"
+                  >
+                    +30 días (Mensualidad)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCtrlAutoDeactivateLocal(addDaysToLocalInput(7));
+                      setCtrlActive(true);
+                    }}
+                    className="px-2 py-1 rounded bg-blue-100 hover:bg-blue-200 dark:bg-blue-950 text-blue-800 dark:text-blue-300 text-[11px] font-bold cursor-pointer"
+                  >
+                    +7 días
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCtrlAutoDeactivateLocal('')}
+                    className="px-2 py-1 rounded bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold cursor-pointer"
+                  >
+                    Sin vencimiento
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1 flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5" />
+                  Fecha y hora exacta de desactivación automática
+                </label>
+                <input
+                  type="datetime-local"
+                  value={ctrlAutoDeactivateLocal}
+                  onChange={(e) => setCtrlAutoDeactivateLocal(e.target.value)}
+                  className="input-field font-mono"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Cuando llegue esta fecha y hora, la organización se bloqueará automáticamente hasta que extiendas la fecha o la reactives.
+                </p>
+              </div>
+            </div>
+
+            {/* Anuncio personalizado */}
+            <div className="p-4 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-900/60 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-900 dark:text-white">
+                  <input
+                    type="checkbox"
+                    checked={ctrlAnnouncementEnabled}
+                    onChange={(e) => setCtrlAnnouncementEnabled(e.target.checked)}
+                    className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                  />
+                  <Megaphone className="w-4 h-4 text-amber-600" />
+                  Mostrar anuncio en la barra superior de esta organización
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCtrlAnnouncementEnabled(true);
+                    setCtrlAnnouncementText(DEFAULT_TRIAL_15_TEXT);
+                    setCtrlAnnouncementType('warning');
+                  }}
+                  className="text-[11px] font-bold text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                >
+                  Usar aviso &ldquo;15 días de prueba&rdquo;
+                </button>
+              </div>
+
+              <textarea
+                rows={2}
+                value={ctrlAnnouncementText}
+                onChange={(e) => setCtrlAnnouncementText(e.target.value)}
+                placeholder="Ej: Tienes 15 días de prueba gratuita..."
+                className="input-field"
+              />
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Estilo del banner de anuncio
+                </label>
+                <select
+                  value={ctrlAnnouncementType}
+                  onChange={(e) => setCtrlAnnouncementType(e.target.value as 'info' | 'warning' | 'danger')}
+                  className="input-field max-w-xs"
+                >
+                  <option value="warning">Aviso / Prueba (Ámbar)</option>
+                  <option value="info">Informativo (Azul)</option>
+                  <option value="danger">Urgente / Corte próximo (Rojo)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setControlStore(null)}
+                disabled={isSavingControl}
+              >
+                Cancelar
+              </Button>
+              <Button type="submit" icon={<Save className="w-4 h-4" />} isLoading={isSavingControl}>
+                Guardar Control de Organización
+              </Button>
+            </div>
+          </form>
         </Modal>
       )}
 

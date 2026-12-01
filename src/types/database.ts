@@ -101,6 +101,11 @@ export interface Store {
   emission_point_code: string;
   logo_url?: string;
   is_active: boolean;
+  announcement_enabled?: boolean;
+  announcement_text?: string;
+  announcement_type?: 'info' | 'warning' | 'danger';
+  auto_deactivate_at?: string | null;
+  suspension_reason?: string | null;
   created_at: string;
 }
 

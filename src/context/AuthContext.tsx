@@ -6,7 +6,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { UserProfile, UserRole } from '../types/database';
 import { PermissionKey, ROLE_DEFAULT_PERMISSIONS } from '../types/auth';
-import { db, DEFAULT_STORE_ID, isMasterAdmin as checkMasterAdmin } from '../lib/databaseState';
+import { db, DEFAULT_STORE_ID, isMasterAdmin as checkMasterAdmin, isStoreEffectivelySuspended } from '../lib/databaseState';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
 interface AuthContextType {
@@ -257,8 +257,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'Esta cuenta ha sido desactivada por el administrador general.' };
     }
 
-    // Aislar inmediatamente la sesión en la organización/tienda asignada al usuario
+    // Verificar si la organización del usuario fue desactivada o venció su período programado
     const assignedStoreId = targetProfile.store_id || DEFAULT_STORE_ID;
+    const allStores = db.getSnapshot().stores;
+    if (!checkMasterAdmin(targetProfile, allStores)) {
+      const assignedStore = db.getStoreById(assignedStoreId);
+      const suspension = isStoreEffectivelySuspended(assignedStore);
+      if (suspension.suspended) {
+        return { success: false, error: suspension.reason };
+      }
+    }
+
+    // Aislar inmediatamente la sesión en la organización/tienda asignada al usuario
     db.setActiveStore(assignedStoreId);
 
     // Establecer usuario en el estado de la aplicación y persistir la sesión

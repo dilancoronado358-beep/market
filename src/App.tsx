@@ -23,12 +23,12 @@ import { AuditTrail } from './pages/audit/AuditTrail';
 import { UsersManagement } from './pages/users/UsersManagement';
 import { SystemSettings } from './pages/settings/SystemSettings';
 import { PermissionKey, ROLE_LABELS } from './types/auth';
-import { DEFAULT_LOGO_URL } from './lib/databaseState';
+import { DEFAULT_LOGO_URL, DEFAULT_STORE_ID, isStoreEffectivelySuspended } from './lib/databaseState';
 import { PwaInstallPrompt } from './components/common/PwaInstallPrompt';
 import { AppSplashScreen, WelcomeTransitionOverlay } from './components/common/WelcomeTransitionOverlay';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { Toaster } from 'sonner';
-import { ShieldAlert } from 'lucide-react';
+import { ShieldAlert, Lock, RefreshCw, LogOut } from 'lucide-react';
 
 const LoadingScreen: React.FC<{ message?: string }> = ({
   message = 'Cargando entorno seguro de ERP / POS Ecuador...',
@@ -53,8 +53,22 @@ interface ProtectedRouteProps {
 }
 
 const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ permission, children }) => {
-  const { isAuthenticated, isLoading, hasPermission } = useAuth();
+  const { user, isAuthenticated, isMasterAdmin, isLoading, hasPermission, logout } = useAuth();
+  const { stores, refresh } = useStore();
   const navigate = useNavigate();
+  const [clockTick, setClockTick] = React.useState(() => Date.now());
+
+  const userStore = React.useMemo(
+    () => stores.find((s) => s.id === (user?.store_id || DEFAULT_STORE_ID)),
+    [stores, user?.store_id]
+  );
+
+  // Revisión periódica automática para desactivar al instante cuando venza la fecha programada
+  React.useEffect(() => {
+    if (!isAuthenticated || isMasterAdmin || !userStore?.auto_deactivate_at) return;
+    const timer = window.setInterval(() => setClockTick(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, [isAuthenticated, isMasterAdmin, userStore?.auto_deactivate_at]);
 
   if (isLoading) {
     return <LoadingScreen message="Cargando entorno seguro de ERP / POS Ecuador..." />;
@@ -62,6 +76,56 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ permission, children })
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
+  }
+
+  // Bloqueo inmediato si la organización del usuario fue suspendida o venció su período de prueba/mensualidad
+  if (!isMasterAdmin) {
+    const suspension = isStoreEffectivelySuspended(userStore, clockTick);
+    if (suspension.suspended) {
+      return (
+        <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-2xl bg-slate-900 border border-rose-800/60 shadow-2xl p-8 text-center space-y-5">
+            <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center mx-auto">
+              <Lock className="w-7 h-7" />
+            </div>
+            <div className="space-y-2">
+              <span className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/30">
+                {suspension.expiredBySchedule ? 'Período Finalizado' : 'Organización Suspendida'}
+              </span>
+              <h2 className="text-xl font-bold text-white">
+                {userStore?.name || 'Acceso Restringido'}
+              </h2>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {suspension.reason}
+              </p>
+              {userStore?.auto_deactivate_at && (
+                <p className="text-[11px] font-mono text-slate-400">
+                  Fecha de corte: {new Date(userStore.auto_deactivate_at).toLocaleString('es-EC')}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => void refresh()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold border border-slate-700 transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Verificar Estado
+              </button>
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Cerrar Sesión
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
   }
 
   if (permission && !hasPermission(permission)) {

@@ -44,6 +44,23 @@ interface StoreContextType extends DatabaseSnapshot {
     storeId: string,
     options?: { deleteAssignedUsers?: boolean }
   ) => Promise<{ deletedUsersCount: number }>;
+  updateStoreControl: (
+    storeId: string,
+    updates: {
+      is_active?: boolean;
+      announcement_enabled?: boolean;
+      announcement_text?: string;
+      announcement_type?: 'info' | 'warning' | 'danger';
+      auto_deactivate_at?: string | null;
+      suspension_reason?: string | null;
+    }
+  ) => Promise<Store>;
+  broadcastAnnouncementToOtherStores: (params: {
+    enabled: boolean;
+    text: string;
+    type: 'info' | 'warning' | 'danger';
+    scheduleDays?: number | null;
+  }) => Promise<number>;
   updateProfileStore: (userId: string, storeId: string) => Promise<boolean>;
   // Métodos de negocio asíncronos con persistencia directa en Supabase
   createProduct: (data: any, initialStock: number) => Promise<any>;
@@ -226,6 +243,46 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             return res;
           } catch (e: any) {
             toast.error(e.message || 'Error al eliminar la organización');
+            throw e;
+          }
+        },
+        updateStoreControl: async (storeId, updates) => {
+          if (!isMasterAdmin) {
+            const msg = 'Solo la organización principal Matriz (MATRIZ-001) puede administrar anuncios, planes o suspensiones.';
+            toast.error(msg);
+            throw new Error(msg);
+          }
+          try {
+            const updated = await db.updateStoreControl(storeId, updates, currentUserId, currentUserName);
+            setSnapshot(db.getSnapshot());
+            toast.success(`Control actualizado para "${updated.name}".`);
+            return updated;
+          } catch (e: any) {
+            toast.error(e.message || 'Error al actualizar estado de la organización');
+            throw e;
+          }
+        },
+        broadcastAnnouncementToOtherStores: async (params) => {
+          if (!isMasterAdmin) {
+            const msg = 'Solo la organización principal Matriz (MATRIZ-001) puede publicar anuncios globales.';
+            toast.error(msg);
+            throw new Error(msg);
+          }
+          try {
+            const count = await db.broadcastAnnouncementToOtherStores(params, currentUserId, currentUserName);
+            setSnapshot(db.getSnapshot());
+            if (count === 0) {
+              toast.info('No hay otras organizaciones registradas aún para aplicar el anuncio.');
+            } else {
+              toast.success(
+                params.enabled
+                  ? `Anuncio publicado en ${count} organizaci${count === 1 ? 'ón' : 'ones'}.`
+                  : `Anuncio desactivado en ${count} organizaci${count === 1 ? 'ón' : 'ones'}.`
+              );
+            }
+            return count;
+          } catch (e: any) {
+            toast.error(e.message || 'Error al publicar anuncio');
             throw e;
           }
         },
