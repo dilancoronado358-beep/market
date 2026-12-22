@@ -76,27 +76,23 @@ export const Login: React.FC = () => {
         }}
       />
 
-      {/* Capa ejecutiva oscura de alto contraste para legibilidad institucional */}
-      <div className="absolute inset-0 bg-gradient-to-r from-[#060B14]/92 via-[#0A1221]/82 to-[#060B14]/92 backdrop-blur-[2px]" />
-
-      {/* Destellos ambientales sobrios corporativos */}
-      <div className="pointer-events-none absolute -top-24 -left-24 w-96 h-96 rounded-full bg-blue-900/20 blur-3xl animate-float-orb" />
+      {/* Capa neutra sutil para contraste y legibilidad sin ahumado azul */}
       <div
-        className="pointer-events-none absolute -bottom-28 -right-20 w-[28rem] h-[28rem] rounded-full bg-slate-700/15 blur-3xl animate-float-orb"
-        style={{ animationDelay: '-5s' }}
+        className="absolute inset-0"
+        style={{ backgroundColor: 'rgba(0, 0, 0, 0.46)' }}
       />
 
       {/* Contenedor Principal de Dos Columnas */}
       <div className="relative z-10 w-full max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-16 items-center">
         
-        {/* Columna Izquierda: Identidad Corporativa */}
-        <div className="lg:col-span-6 space-y-5 sm:space-y-6 text-white text-left">
+        {/* Columna Izquierda: Mensaje de Bienvenida y Marca */}
+        <div className="lg:col-span-6 space-y-4 sm:space-y-6 text-white text-left">
           {/* Logo Corporativo */}
           <div
             className="flex items-center gap-3.5 animate-hero-reveal"
             style={{ animationDelay: '60ms' }}
           >
-            <div className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-lg overflow-hidden shadow-xl border border-white/20 bg-slate-900 shrink-0">
+            <div className="relative w-12 h-12 sm:w-16 sm:h-16 rounded-2xl overflow-hidden shadow-xl ring-2 ring-white/30 bg-white/10 backdrop-blur-md p-0.5 shrink-0">
               <img
                 src="https://res.cloudinary.com/jellvthl/image/upload/v1794883973/ENSING_PNG_LOGO.jpg"
                 onError={(e) => {
@@ -104,100 +100,76 @@ export const Login: React.FC = () => {
                   e.currentTarget.src = '/pwa-icon-512.png';
                 }}
                 alt="ERP / POS Ecuador"
-                className="w-full h-full object-cover"
+                className="w-full h-full object-cover rounded-xl"
               />
-              <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-lg">
-                <div className="w-1/2 h-full bg-gradient-to-r from-transparent via-white/20 to-transparent animate-sheen" />
+              <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl">
+                <div className="w-1/2 h-full bg-gradient-to-r from-transparent via-white/30 to-transparent animate-sheen" />
               </div>
             </div>
             <div>
-              <span className="text-lg sm:text-xl font-semibold tracking-tight text-white block">
+              <span className="text-lg sm:text-2xl font-black tracking-tight text-white block drop-shadow">
                 ERP / POS Ecuador
               </span>
-              <span className="text-[11px] uppercase tracking-[0.14em] font-medium text-blue-300">
-                Plataforma Empresarial &amp; SRI
+              <span className="text-[11px] sm:text-xs uppercase tracking-widest font-semibold text-orange-400">
+                Sistema Comercial & SRI
               </span>
             </div>
           </div>
 
-          {/* Titular Institucional */}
+          {/* Gran Título Estilo Referencia */}
           <h1
-            className="text-3xl sm:text-4xl lg:text-5xl font-semibold text-white tracking-tight leading-[1.12] animate-hero-reveal"
+            className="text-3xl sm:text-5xl lg:text-6xl font-black text-white tracking-tight leading-[1.05] drop-shadow-lg animate-hero-reveal"
             style={{ animationDelay: '140ms' }}
           >
-            Gestión Comercial<br />
-            de Nivel Empresarial
+            Bienvenido<br />
+            de Nuevo
           </h1>
 
-          {/* Descripción Corporativa */}
+          {/* Párrafo Descriptivo en Español */}
           <p
-            className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-lg animate-hero-reveal"
+            className="text-sm sm:text-base text-slate-100/90 leading-relaxed max-w-lg font-light drop-shadow animate-hero-reveal"
             style={{ animationDelay: '220ms' }}
           >
-            Control centralizado de punto de venta, inventario con Kardex auditable, gestión de proveedores, arqueo de caja y facturación electrónica conforme a normativa SRI.
+            Plataforma integral de gestión comercial, control de inventario en tiempo real, punto de venta y facturación electrónica autorizada por el SRI de Ecuador.
           </p>
-
-          {/* Indicadores de Confianza Institucional */}
-          <div
-            className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-white/10 max-w-lg animate-hero-reveal"
-            style={{ animationDelay: '300ms' }}
-          >
-            <div className="space-y-0.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-blue-300">Aislamiento</p>
-              <p className="text-xs text-slate-300">Multi-organización 100% privada</p>
-            </div>
-            <div className="space-y-0.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-blue-300">Facturación</p>
-              <p className="text-xs text-slate-300">Comprobantes electrónicos SRI</p>
-            </div>
-            <div className="space-y-0.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-blue-300">Auditoría</p>
-              <p className="text-xs text-slate-300">Respaldo continuo en la nube</p>
-            </div>
-          </div>
         </div>
 
-        {/* Columna Derecha: Panel de Acceso Corporativo */}
+        {/* Columna Derecha: Formulario de Inicio de Sesión */}
         <div
           className="lg:col-span-6 w-full max-w-md mx-auto lg:ml-auto animate-hero-reveal"
           style={{ animationDelay: '180ms' }}
         >
-          <div className="space-y-6 p-6 sm:p-8 rounded-lg bg-[#0B1220]/90 backdrop-blur-md border border-white/15 shadow-[0_24px_64px_rgba(0,0,0,0.55)]">
-            <div className="space-y-1 border-b border-white/10 pb-4">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-blue-400">
-                Acceso Autorizado
-              </p>
-              <h2 className="text-2xl font-semibold text-white tracking-tight">
-                Iniciar Sesión
-              </h2>
-            </div>
+          <div className="space-y-6 p-6 sm:p-8 rounded-2xl bg-black/40 backdrop-blur-md border border-white/15 shadow-[0_24px_64px_rgba(0,0,0,0.45)]">
+            <h2 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight drop-shadow-md">
+              Iniciar Sesión
+            </h2>
 
             {/* Alerta de Error */}
             {errorMessage && (
-              <div className="p-3.5 rounded-md bg-rose-950/90 border border-rose-700 text-rose-100 text-xs font-medium animate-fade-in">
+              <div className="p-3.5 rounded-lg bg-rose-600/90 border border-rose-500 text-white text-xs font-medium shadow-lg animate-fade-in">
                 {errorMessage}
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} className="space-y-5">
               {/* Campo Correo Electrónico */}
               <div>
-                <label className="block text-[11px] font-semibold text-slate-300 mb-1.5 uppercase tracking-[0.08em]">
-                  Correo Corporativo
+                <label className="block text-xs font-semibold text-white/95 mb-1.5 drop-shadow uppercase tracking-wider">
+                  Correo Electrónico
                 </label>
                 <input
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="usuario@empresa.com"
+                  placeholder="admin@erpposecuador.com"
                   required
-                  className="w-full px-3.5 py-2.5 bg-[#070C16] text-white rounded-md text-sm font-medium border border-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 placeholder:text-slate-500 transition-colors"
+                  className="w-full px-4 py-3 bg-white text-slate-900 rounded-md text-sm font-medium shadow-md focus:outline-none focus:ring-2 focus:ring-orange-500 border-0 placeholder:text-slate-400 transition-all"
                 />
               </div>
 
               {/* Campo Contraseña */}
               <div>
-                <label className="block text-[11px] font-semibold text-slate-300 mb-1.5 uppercase tracking-[0.08em]">
+                <label className="block text-xs font-semibold text-white/95 mb-1.5 drop-shadow uppercase tracking-wider">
                   Contraseña
                 </label>
                 <div className="relative">
@@ -207,12 +179,12 @@ export const Login: React.FC = () => {
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••••••"
                     required
-                    className="w-full px-3.5 py-2.5 bg-[#070C16] text-white rounded-md text-sm font-medium border border-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 placeholder:text-slate-500 pr-11 transition-colors"
+                    className="w-full px-4 py-3 bg-white text-slate-900 rounded-md text-sm font-medium shadow-md focus:outline-none focus:ring-2 focus:ring-orange-500 border-0 placeholder:text-slate-400 pr-11 transition-all"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 p-1"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1"
                     title={showPassword ? 'Ocultar contraseña' : 'Ver contraseña'}
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -220,51 +192,57 @@ export const Login: React.FC = () => {
                 </div>
               </div>
 
-              {/* Recordar mi sesión + Olvidó contraseña */}
-              <div className="flex items-center justify-between pt-1">
-                <div className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    id="rememberMe"
-                    checked={rememberMe}
-                    onChange={(e) => setRememberMe(e.target.checked)}
-                    className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 border-slate-600 bg-[#070C16] cursor-pointer"
-                  />
-                  <label
-                    htmlFor="rememberMe"
-                    className="text-xs text-slate-300 font-medium cursor-pointer select-none"
-                  >
-                    Recordar mi sesión
-                  </label>
-                </div>
+              {/* Recordar mi sesión */}
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  type="checkbox"
+                  id="rememberMe"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="w-4 h-4 rounded text-orange-600 focus:ring-orange-500 border-white/40 bg-white/20 checked:bg-orange-600 cursor-pointer"
+                />
+                <label
+                  htmlFor="rememberMe"
+                  className="text-xs text-white/90 font-medium cursor-pointer drop-shadow select-none"
+                >
+                  Recordar mi sesión
+                </label>
+              </div>
 
+              {/* Botón de Inicio de Sesión Naranja con destello estético */}
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="group relative overflow-hidden px-8 py-3 rounded-lg bg-gradient-to-r from-[#e05626] to-[#ea6830] hover:from-[#cf4a1c] hover:to-[#e05626] active:scale-[0.99] text-white font-bold text-sm tracking-wide shadow-lg shadow-orange-950/50 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                <span className="pointer-events-none absolute inset-0 overflow-hidden rounded-lg opacity-0 group-hover:opacity-100 transition-opacity">
+                  <span className="block w-1/2 h-full bg-gradient-to-r from-transparent via-white/30 to-transparent animate-sheen" />
+                </span>
+                <span className="relative z-10 flex items-center gap-2">
+                  {isLoading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" /> Verificando...
+                    </>
+                  ) : (
+                    'Iniciar Sesión Ahora'
+                  )}
+                </span>
+              </button>
+
+              {/* Enlace de Olvido de Contraseña */}
+              <div className="pt-2">
                 <button
                   type="button"
                   onClick={() => setIsResetOpen(true)}
-                  className="text-xs text-blue-300 hover:text-white transition-colors font-medium"
+                  className="text-xs text-white/90 hover:text-white underline underline-offset-4 transition-colors font-medium drop-shadow"
                 >
                   ¿Olvidó su contraseña?
                 </button>
               </div>
 
-              {/* Botón Corporativo de Acceso */}
-              <button
-                type="submit"
-                disabled={isLoading}
-                className="w-full px-6 py-2.5 rounded-md bg-[#1D4ED8] hover:bg-[#1E40AF] active:bg-[#1E3A8A] text-white font-semibold text-sm tracking-wide shadow-md border border-blue-500/40 transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-              >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" /> Verificando credenciales...
-                  </>
-                ) : (
-                  'Ingresar al Sistema'
-                )}
-              </button>
-
               {/* Aviso Legal de Términos de Servicio y Privacidad */}
-              <div className="pt-2 border-t border-white/10">
-                <p className="text-[11px] text-slate-400 leading-relaxed">
+              <div className="pt-2">
+                <p className="text-[11px] text-white/80 leading-relaxed drop-shadow">
                   Al iniciar sesión, usted acepta nuestros{' '}
                   <button
                     type="button"
@@ -272,7 +250,7 @@ export const Login: React.FC = () => {
                       setLegalTab('terms');
                       setIsLegalOpen(true);
                     }}
-                    className="underline text-slate-200 hover:text-white font-medium transition-colors cursor-pointer"
+                    className="underline text-orange-300 hover:text-white font-medium transition-colors cursor-pointer"
                   >
                     Términos de Servicio
                   </button>{' '}
@@ -283,7 +261,7 @@ export const Login: React.FC = () => {
                       setLegalTab('privacy');
                       setIsLegalOpen(true);
                     }}
-                    className="underline text-slate-200 hover:text-white font-medium transition-colors cursor-pointer"
+                    className="underline text-orange-300 hover:text-white font-medium transition-colors cursor-pointer"
                   >
                     Política de Privacidad
                   </button>
