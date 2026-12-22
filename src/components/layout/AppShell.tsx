@@ -36,7 +36,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const bannerType = activeStore?.announcement_type || (daysLeft !== null && daysLeft <= 3 ? 'danger' : 'warning');
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-navy-950 text-slate-900 dark:text-slate-100 flex transition-colors">
+    <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#070C16] text-slate-900 dark:text-slate-100 flex transition-colors">
       {/* Sidebar fijo en desktop, drawer emergente en móvil */}
       <Sidebar
         currentRoute={currentRoute}
@@ -64,34 +64,34 @@ export const AppShell: React.FC<AppShellProps> = ({
           <div
             role="status"
             className={clsx(
-              'px-4 sm:px-6 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs font-medium',
+              'px-4 sm:px-6 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs',
               bannerType === 'danger'
-                ? 'bg-rose-50 dark:bg-rose-950/70 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-100'
+                ? 'bg-[#FEF2F2] dark:bg-rose-950/70 border-[#FECACA] dark:border-rose-800 text-[#7F1D1D] dark:text-rose-100'
                 : bannerType === 'info'
-                ? 'bg-blue-50 dark:bg-blue-950/70 border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-100'
-                : 'bg-amber-50 dark:bg-amber-950/70 border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-100'
+                ? 'bg-[#F0F6FF] dark:bg-blue-950/70 border-[#BFDBFE] dark:border-blue-800 text-[#1E3A8A] dark:text-blue-100'
+                : 'bg-[#FCFBF7] dark:bg-amber-950/60 border-[#E5D9B6] dark:border-amber-800 text-[#5C4813] dark:text-amber-100'
             )}
           >
-            <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               {bannerType === 'danger' ? (
-                <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                <AlertTriangle className="w-3.5 h-3.5 text-[#991B1B] dark:text-rose-400 shrink-0" />
               ) : (
                 <Megaphone
                   className={clsx(
-                    'w-4 h-4 shrink-0',
+                    'w-3.5 h-3.5 shrink-0',
                     bannerType === 'info'
-                      ? 'text-blue-600 dark:text-blue-400'
-                      : 'text-amber-600 dark:text-amber-400'
+                      ? 'text-[#1E40AF] dark:text-blue-400'
+                      : 'text-[#8A6A1C] dark:text-amber-400'
                   )}
                 />
               )}
-              <span className="font-semibold leading-snug">
+              <span className="font-medium leading-snug">
                 {activeStore.announcement_enabled && activeStore.announcement_text?.trim()
                   ? activeStore.announcement_text.trim()
                   : `Período de prueba / suscripción activa para ${activeStore.name}.`}
               </span>
               {isMasterAdmin && (
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-black/10 dark:bg-white/10 shrink-0">
+                <span className="px-1.5 py-0.5 rounded-sm text-[10px] font-semibold uppercase bg-black/5 dark:bg-white/10 shrink-0">
                   Vista previa Matriz
                 </span>
               )}
@@ -100,13 +100,13 @@ export const AppShell: React.FC<AppShellProps> = ({
             {activeStore.auto_deactivate_at && daysLeft !== null && (
               <span
                 className={clsx(
-                  'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-extrabold shrink-0 border',
+                  'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-sm text-[11px] font-mono font-semibold shrink-0 border',
                   daysLeft <= 3
-                    ? 'bg-rose-100 dark:bg-rose-900/70 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-700'
-                    : 'bg-white/80 dark:bg-slate-900/70 text-slate-800 dark:text-slate-100 border-current/20'
+                    ? 'bg-[#FEE2E2] dark:bg-rose-900/70 text-[#991B1B] dark:text-rose-200 border-[#FCA5A5] dark:border-rose-700'
+                    : 'bg-white dark:bg-slate-900/70 text-slate-800 dark:text-slate-100 border-[#D8CEAE] dark:border-slate-700'
                 )}
               >
-                <Clock className="w-3.5 h-3.5" />
+                <Clock className="w-3 h-3" />
                 {daysLeft === 0
                   ? 'Vence hoy'
                   : daysLeft === 1

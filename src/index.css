@@ -4,12 +4,17 @@
 
 @layer base {
   :root {
-    --color-primary: 37 99 235;
-    --color-primary-dark: 29 78 216;
+    --color-primary: 29 78 216;
+    --color-primary-dark: 30 58 138;
   }
 
   body {
-    @apply selection:bg-brand-500/20 selection:text-brand-700 dark:selection:text-brand-300;
+    @apply selection:bg-brand-600/15 selection:text-brand-900 dark:selection:text-brand-200;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  .font-mono {
+    font-variant-numeric: tabular-nums;
   }
 
   /* Custom scrollbar */
@@ -21,7 +26,7 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    @apply bg-slate-300 dark:bg-slate-700 rounded-full hover:bg-slate-400 dark:hover:bg-slate-600 transition-colors;
+    @apply bg-slate-300/80 dark:bg-slate-700 rounded hover:bg-slate-400 dark:hover:bg-slate-600 transition-colors;
   }
 
   /* Prevenir zoom forzado e incómodo en iOS Safari al tocar inputs */
@@ -39,43 +44,43 @@
 
 @layer components {
   .glass-card {
-    @apply bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border border-slate-200/80 dark:border-slate-800/80 shadow-sm rounded-xl;
+    @apply bg-white dark:bg-[#0D1526] border border-[#D8E0EA] dark:border-[#1E2B44] shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-md;
   }
   .glass-card-hover {
-    @apply glass-card hover:shadow-md hover:border-brand-500/30 transition-all duration-200;
+    @apply glass-card hover:border-[#94A3B8] dark:hover:border-slate-600 transition-colors duration-150;
   }
   .glass-panel {
-    @apply bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm;
+    @apply bg-white dark:bg-[#0D1526] border border-[#D8E0EA] dark:border-[#1E2B44] rounded-md;
   }
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-brand-600 dark:hover:bg-brand-700 active:bg-slate-950 text-white font-semibold shadow-sm transition-all duration-150 disabled:opacity-50 disabled:pointer-events-none;
+    @apply inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded bg-[#0F172A] hover:bg-[#1E293B] dark:bg-[#1D4ED8] dark:hover:bg-[#1E40AF] active:bg-slate-950 text-white font-semibold text-xs tracking-wide border border-[#0F172A] dark:border-blue-600 transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none;
   }
   .btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium transition-colors shadow-sm disabled:opacity-50 disabled:pointer-events-none;
+    @apply inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded bg-white dark:bg-[#121C30] border border-[#CBD5E1] dark:border-[#24324D] text-slate-700 dark:text-slate-200 hover:bg-[#F8FAFC] dark:hover:bg-[#182540] hover:border-[#94A3B8] font-semibold text-xs tracking-wide transition-colors disabled:opacity-50 disabled:pointer-events-none;
   }
   .btn-danger {
-    @apply inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white font-medium shadow-sm shadow-rose-600/20 transition-all disabled:opacity-50 disabled:pointer-events-none;
+    @apply inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded bg-[#991B1B] hover:bg-[#7F1D1D] text-white font-semibold text-xs tracking-wide border border-[#7F1D1D] transition-colors disabled:opacity-50 disabled:pointer-events-none;
   }
   .input-field {
-    @apply w-full px-3.5 py-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition-all duration-150 text-sm;
+    @apply w-full px-3 py-2 rounded bg-white dark:bg-[#0A1120] border border-[#CBD5E1] dark:border-[#24324D] text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-slate-900/20 focus:border-slate-700 dark:focus:border-blue-500 transition-colors duration-150 text-sm;
   }
   .badge {
-    @apply inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium tracking-wide;
+    @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-sm text-[11px] font-semibold tracking-wide;
   }
   .badge-success {
-    @apply badge bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800;
+    @apply badge bg-[#ECFDF5] text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-300 border border-[#A7F3D0] dark:border-emerald-800/70;
   }
   .badge-warning {
-    @apply badge bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-400 border border-amber-200 dark:border-amber-800;
+    @apply badge bg-[#FFFBEB] text-[#92400E] dark:bg-amber-950/60 dark:text-amber-300 border border-[#FDE68A] dark:border-amber-800/70;
   }
   .badge-danger {
-    @apply badge bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400 border border-rose-200 dark:border-rose-800;
+    @apply badge bg-[#FEF2F2] text-[#991B1B] dark:bg-rose-950/60 dark:text-rose-300 border border-[#FECACA] dark:border-rose-800/70;
   }
   .badge-info {
-    @apply badge bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400 border border-blue-200 dark:border-blue-800;
+    @apply badge bg-[#EFF6FF] text-[#1E40AF] dark:bg-blue-950/60 dark:text-blue-300 border border-[#BFDBFE] dark:border-blue-800/70;
   }
   .badge-neutral {
-    @apply badge bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700;
+    @apply badge bg-[#F1F5F9] text-[#334155] dark:bg-slate-800/90 dark:text-slate-300 border border-[#CBD5E1] dark:border-slate-700;
   }
 }
 

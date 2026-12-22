@@ -22,7 +22,6 @@ export const StatCard: React.FC<StatCardProps> = ({
   value,
   subtitle,
   icon,
-  iconBg = 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700/70',
   trend,
   onClick,
   className,
@@ -31,41 +30,41 @@ export const StatCard: React.FC<StatCardProps> = ({
     <div
       onClick={onClick}
       className={clsx(
-        'rounded-xl bg-white dark:bg-slate-900 p-4 relative overflow-hidden transition-all duration-150 group border border-slate-200/90 dark:border-slate-800 shadow-subtle',
-        onClick && 'cursor-pointer hover:border-slate-400 dark:hover:border-slate-600 hover:shadow-card',
+        'rounded-md bg-white dark:bg-[#0D1526] p-4 sm:p-5 relative overflow-hidden transition-colors duration-150 border border-[#D8E0EA] dark:border-[#1E2B44] border-t-2 border-t-[#0F172A] dark:border-t-[#33486B]',
+        onClick && 'cursor-pointer hover:bg-[#FAFBFD] dark:hover:bg-[#111B30] hover:border-[#94A3B8]',
         className
       )}
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="space-y-1 min-w-0 flex-1">
-          <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
-            {title}
-          </p>
-          <h3 className="text-2xl font-mono font-bold text-slate-900 dark:text-slate-100 tracking-tight truncate">
-            {value}
-          </h3>
-          {subtitle && (
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate pt-0.5">
-              {subtitle}
-            </p>
-          )}
-        </div>
-        <div className={clsx('p-2.5 rounded-lg shrink-0 transition-transform group-hover:scale-105', iconBg)}>
+      <div className="flex items-center justify-between gap-2 mb-2.5">
+        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-[0.07em] truncate">
+          {title}
+        </p>
+        <span className="text-slate-400 dark:text-slate-500 shrink-0 [&>svg]:w-4 [&>svg]:h-4">
           {icon}
-        </div>
+        </span>
       </div>
 
+      <h3 className="text-2xl font-mono font-semibold text-slate-900 dark:text-white tracking-tight truncate">
+        {value}
+      </h3>
+
+      {subtitle && (
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-1">
+          {subtitle}
+        </p>
+      )}
+
       {trend && (
-        <div className="mt-3.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/60 flex items-center gap-1.5 text-[11px] font-medium">
+        <div className="mt-3 pt-2.5 border-t border-[#E8EDF4] dark:border-[#1B263B] flex items-center gap-2 text-[11px] font-medium">
           <span
             className={clsx(
-              'inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold border',
+              'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm font-mono text-[10px] font-semibold border',
               trend.isPositive
-                ? 'text-slate-800 bg-slate-100 dark:text-slate-200 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
-                : 'text-rose-700 bg-rose-50 dark:text-rose-400 dark:bg-rose-950/50 border-rose-200 dark:border-rose-900/60'
+                ? 'text-[#065F46] bg-[#ECFDF5] dark:text-emerald-300 dark:bg-emerald-950/50 border-[#A7F3D0] dark:border-emerald-800/70'
+                : 'text-[#991B1B] bg-[#FEF2F2] dark:text-rose-300 dark:bg-rose-950/50 border-[#FECACA] dark:border-rose-800/70'
             )}
           >
-            {trend.isPositive ? <TrendingUp className="w-3 h-3 text-slate-600 dark:text-slate-400" /> : <TrendingDown className="w-3 h-3" />}
+            {trend.isPositive ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
             {trend.isPositive ? `+${trend.value}%` : `-${trend.value}%`}
           </span>
           <span className="text-slate-400 truncate">{trend.label || 'vs período anterior'}</span>

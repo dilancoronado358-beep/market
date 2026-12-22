@@ -24,7 +24,7 @@ import { toast } from 'sonner';
 import { db, DEFAULT_STORE_ID } from '../../lib/databaseState';
 
 export const UsersManagement: React.FC = () => {
-  const { profiles, stores, activeStoreId, deleteProfile, createStore } = useStore();
+  const { profiles, stores, activeStoreId, deleteProfile, createStore, updateProfileStore } = useStore();
   const { user, hasPermission, isMasterAdmin } = useAuth();
 
   const [isNewUserModalOpen, setIsNewUserModalOpen] = useState(false);
@@ -179,6 +179,34 @@ export const UsersManagement: React.FC = () => {
         const stId = u.store_id || DEFAULT_STORE_ID;
         const st = stores.find((s) => s.id === stId);
         const isDefault = stId === DEFAULT_STORE_ID;
+        const isSelf = u.id === user?.id;
+
+        if (isMasterAdmin && !isSelf && stores.length > 1) {
+          return (
+            <select
+              aria-label={`Cambiar organización de ${u.full_name}`}
+              value={stId}
+              onChange={(e) => {
+                const nextStoreId = e.target.value;
+                if (nextStoreId && nextStoreId !== stId) {
+                  void updateProfileStore(u.id, nextStoreId);
+                }
+              }}
+              className={`px-2 py-1 rounded-md text-[11px] font-bold border cursor-pointer focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
+                isDefault
+                  ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                  : 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+              }`}
+            >
+              {stores.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.code})
+                </option>
+              ))}
+            </select>
+          );
+        }
+
         return (
           <div className="flex items-center gap-1.5">
             <span

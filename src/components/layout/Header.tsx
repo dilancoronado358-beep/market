@@ -78,16 +78,16 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onNavigate, onTogg
   const unreadNotifs = notifications.filter((n) => !n.is_read);
 
   return (
-    <header className="min-h-14 pt-[env(safe-area-inset-top,0px)] px-3 sm:px-6 bg-white dark:bg-[#0c1322] border-b border-slate-200 dark:border-slate-800 flex items-center justify-between sticky top-0 z-30 transition-colors shadow-subtle">
+    <header className="min-h-14 pt-[env(safe-area-inset-top,0px)] px-3 sm:px-6 bg-white dark:bg-[#0A1120] border-b border-[#DDE3EC] dark:border-[#1A253A] flex items-center justify-between sticky top-0 z-30 transition-colors">
       {/* Botón menú móvil + Local / Sucursal y Búsqueda */}
-      <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
         {/* Botón menú hamburguesa en móviles */}
         <button
           onClick={onToggleMobileMenu}
-          className="lg:hidden p-2.5 text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition-all shrink-0 active:scale-95 flex items-center justify-center border border-slate-200/80 dark:border-slate-700 shadow-xs"
+          className="lg:hidden p-2 text-slate-800 dark:text-white bg-slate-100 dark:bg-[#131E32] hover:bg-slate-200 dark:hover:bg-[#1B2A44] rounded-md transition-colors shrink-0 flex items-center justify-center border border-[#CBD5E1] dark:border-[#24324D]"
           title="Abrir menú de opciones"
         >
-          <Menu className="w-5 h-5 text-slate-900 dark:text-white" />
+          <Menu className="w-5 h-5" />
         </button>
 
         {/* Logo y título compacto en móvil */}
@@ -184,22 +184,13 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onNavigate, onTogg
               )}
             </>
           ) : (
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-50/90 dark:bg-slate-850/70 border border-slate-200/80 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300">
-              <img
-                src={settings.logo_url || DEFAULT_LOGO_URL}
-                onError={(e) => {
-                  e.currentTarget.onerror = null;
-                  e.currentTarget.src = '/pwa-icon-512.png';
-                }}
-                alt="Logo Insignia"
-                className="w-5 h-5 object-cover rounded bg-slate-900 p-0.5 shrink-0"
-              />
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-[#F8FAFC] dark:bg-[#0F182A] border border-[#E2E8F0] dark:border-[#1E2B44] text-xs font-medium text-slate-700 dark:text-slate-300">
               <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <span className="font-semibold truncate max-w-[220px]">{settings.store_name} ({settings.establishment_code})</span>
-              <span className="text-slate-300 dark:text-slate-700">•</span>
-              <span className="inline-flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold uppercase tracking-wider shrink-0">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                SRI En Línea
+              <span className="font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[200px]">{settings.store_name}</span>
+              <span className="text-slate-300 dark:text-slate-700">|</span>
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold uppercase tracking-wider shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                SRI Activo
               </span>
             </div>
           )}
@@ -217,32 +208,32 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onNavigate, onTogg
         {/* Botón Búsqueda Desktop / Tablet */}
         <button
           onClick={onOpenSearch}
-          className="hidden sm:flex items-center gap-2.5 px-3.5 h-8.5 rounded-lg bg-slate-50 dark:bg-slate-850/60 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs transition-colors border border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 w-56 lg:w-72 shadow-2xs truncate"
+          className="hidden sm:flex items-center gap-2.5 px-3 h-8.5 rounded-md bg-[#F8FAFC] dark:bg-[#0F182A] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 text-xs transition-colors border border-[#CBD5E1] dark:border-[#24324D] hover:border-slate-400 dark:hover:border-slate-600 w-56 lg:w-72 truncate"
         >
           <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
           <span className="text-slate-500 truncate">Buscar producto, visita, venta...</span>
-          <kbd className="hidden lg:inline-block px-1.5 py-0.5 text-[10px] font-mono rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-400 ml-auto shrink-0">
+          <kbd className="hidden lg:inline-block px-1.5 py-0.5 text-[10px] font-mono rounded bg-white dark:bg-[#0B1220] border border-[#CBD5E1] dark:border-[#24324D] text-slate-400 ml-auto shrink-0">
             Ctrl+K
           </kbd>
         </button>
       </div>
 
       {/* Acciones Rápidas y Menú de Perfil */}
-      <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         {/* Atajo: Nueva Venta */}
         <button
           onClick={() => onNavigate('pos')}
-          className="hidden sm:inline-flex items-center gap-2 h-8.5 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-850 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-semibold shadow-xs transition-all whitespace-nowrap shrink-0 active:scale-95 cursor-pointer border border-slate-950/20 dark:border-white/20 tracking-tight"
+          className="hidden sm:inline-flex items-center gap-2 h-8.5 px-3.5 rounded-md bg-[#0F1E36] hover:bg-[#162B4D] dark:bg-[#1D4ED8] dark:hover:bg-[#1E40AF] text-white text-xs font-semibold shadow-subtle transition-colors whitespace-nowrap shrink-0 cursor-pointer border border-[#0B1526]/40 dark:border-blue-500/30 tracking-wide"
           title="Acceso directo a Punto de Venta (POS)"
         >
-          <ShoppingCart className="w-3.5 h-3.5 shrink-0 stroke-[2.2]" />
+          <ShoppingCart className="w-3.5 h-3.5 shrink-0 stroke-[2]" />
           <span>Nueva Venta</span>
         </button>
 
         {/* Atajo: Registrar Visita */}
         <button
           onClick={() => onNavigate('visitas')}
-          className="hidden md:inline-flex items-center gap-2 h-8.5 px-3.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-slate-850 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold border border-slate-250 dark:border-slate-700 shadow-xs transition-all whitespace-nowrap shrink-0 active:scale-95 cursor-pointer tracking-tight"
+          className="hidden md:inline-flex items-center gap-2 h-8.5 px-3.5 rounded-md bg-white hover:bg-slate-50 dark:bg-[#121C30] dark:hover:bg-[#182540] text-slate-700 dark:text-slate-200 text-xs font-semibold border border-[#CBD5E1] dark:border-[#24324D] shadow-subtle transition-colors whitespace-nowrap shrink-0 cursor-pointer tracking-wide"
           title="Registrar llegada o visita de proveedor"
         >
           <Truck className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0 stroke-[2]" />

@@ -59,39 +59,39 @@ export const Modal: React.FC<ModalProps> = ({
 
       <div
         className={clsx(
-          'relative z-10 rounded-2xl bg-white dark:bg-slate-900 text-left shadow-2xl transition-all w-full border border-slate-200 dark:border-slate-800 animate-slide-up flex flex-col max-h-[calc(100vh-1rem)] sm:max-h-[calc(100vh-3rem)] my-auto overflow-hidden',
+          'relative z-10 rounded-lg bg-white dark:bg-[#0D1526] text-left shadow-modal transition-all w-full border border-[#CBD5E1] dark:border-[#24324D] animate-slide-up flex flex-col max-h-[calc(100vh-1rem)] sm:max-h-[calc(100vh-3rem)] my-auto overflow-hidden',
           maxWidthStyles[maxWidth]
         )}
       >
         {/* Header - Pinned Top */}
-        <div className="flex items-start justify-between px-4 py-3.5 sm:px-8 sm:py-5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-850/80 shrink-0">
+        <div className="flex items-start justify-between px-4 py-3.5 sm:px-6 sm:py-4 border-b border-[#E2E8F0] dark:border-[#1E2B44] bg-[#F8FAFC] dark:bg-[#0A1120] shrink-0">
           <div>
-            <h3 className="text-base sm:text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+            <h3 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
               {title}
             </h3>
             {subtitle && (
-              <p className="mt-0.5 sm:mt-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 {subtitle}
               </p>
             )}
           </div>
           <button
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors focus:outline-none"
+            className="rounded-md p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors focus:outline-none"
             title="Cerrar ventana"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Body - Scrollable with min-h-0 so flexbox shrinks properly */}
-        <div className="px-4 py-4 sm:px-8 sm:py-6 overflow-y-auto flex-1 min-h-0 text-slate-700 dark:text-slate-200">
+        <div className="px-4 py-4 sm:px-6 sm:py-5 overflow-y-auto flex-1 min-h-0 text-slate-700 dark:text-slate-200">
           {children}
         </div>
 
         {/* Footer - Pinned Bottom */}
         {footer && (
-          <div className="px-4 py-3 sm:px-8 sm:py-4 bg-slate-50 dark:bg-slate-850/90 border-t border-slate-100 dark:border-slate-800 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 sm:gap-3 shrink-0 [&>button]:w-full [&>button]:sm:w-auto">
+          <div className="px-4 py-3 sm:px-6 sm:py-3.5 bg-[#F8FAFC] dark:bg-[#0A1120] border-t border-[#E2E8F0] dark:border-[#1E2B44] flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 sm:gap-2.5 shrink-0 [&>button]:w-full [&>button]:sm:w-auto">
             {footer}
           </div>
         )}

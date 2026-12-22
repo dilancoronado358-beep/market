@@ -143,65 +143,67 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
   const totalPaymentOperations = cashSalesCount + cardSalesCount + transferSalesCount;
 
   const paymentData = [
-    { name: 'Efectivo', value: cashSalesCount, color: '#0f172a' },
-    { name: 'Tarjeta', value: cardSalesCount, color: '#1d4ed8' },
-    { name: 'Transferencia', value: transferSalesCount, color: '#64748b' },
+    { name: 'Efectivo', value: cashSalesCount, color: '#0F1E36' },
+    { name: 'Tarjeta', value: cardSalesCount, color: '#1D4ED8' },
+    { name: 'Transferencia', value: transferSalesCount, color: '#64748B' },
   ];
 
+  const formattedDate = now.toLocaleDateString('es-EC', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+
   return (
-    <div className="space-y-6 animate-fade-in">
-      {/* Banner de Bienvenida y Acciones Rápidas */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-6 rounded-xl bg-slate-900 text-white shadow-card relative overflow-hidden border border-slate-800">
-        <div className="flex items-start sm:items-center gap-4 z-10">
-          <img
-            src={settings.logo_url || DEFAULT_LOGO_URL}
-            onError={(e) => {
-              e.currentTarget.onerror = null;
-              e.currentTarget.src = '/pwa-icon-512.png';
-            }}
-            alt="Logo Insignia"
-            className="w-12 h-12 sm:w-14 sm:h-14 object-cover rounded-2xl ring-2 ring-white/20 bg-white/10 p-0.5 shadow-lg shrink-0"
-          />
-          <div className="space-y-1">
-            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-slate-800 text-slate-300 border border-slate-700">
-              <span>Tienda Operativa Matriz • Quito, Ecuador</span>
-            </div>
-            <h1 className="text-2xl font-bold tracking-tight">
-              Panel Ejecutivo: {user?.full_name}
-            </h1>
-            <p className="text-xs text-slate-400">
-              Consolidado general en tiempo real de operaciones comerciales, recepción de proveedores, Kardex y caja.
-            </p>
+    <div className="space-y-5 animate-fade-in">
+      {/* Cabecera Ejecutiva Institucional */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-4 border-b border-[#D8E0EA] dark:border-[#1E2B44]">
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            <span className="font-semibold uppercase tracking-[0.08em] text-slate-700 dark:text-slate-300">
+              {settings.store_name}
+            </span>
+            <span className="text-slate-300 dark:text-slate-700">/</span>
+            <span className="font-mono text-slate-500">RUC {settings.ruc}</span>
+            <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">/</span>
+            <span className="capitalize hidden sm:inline">{formattedDate}</span>
           </div>
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white truncate">
+            Resumen Ejecutivo — {user?.full_name}
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Consolidado operativo y financiero en tiempo real de ventas, inventario valorizado, caja y proveedores.
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 z-10">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             onClick={() => onNavigate('pos')}
-            className="btn-primary text-xs font-bold"
+            className="btn-primary"
           >
-            <ShoppingCart className="w-4 h-4" />
+            <ShoppingCart className="w-3.5 h-3.5" />
             <span>Punto de Venta</span>
           </button>
           <button
             onClick={() => onNavigate('productos')}
-            className="px-3.5 py-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold text-xs border border-white/20 transition-all flex items-center gap-1.5"
+            className="btn-secondary"
           >
-            <Boxes className="w-4 h-4" />
+            <Boxes className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
             <span>Catálogo</span>
           </button>
           <button
             onClick={() => onNavigate('caja')}
-            className="px-3.5 py-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold text-xs border border-white/20 transition-all flex items-center gap-1.5"
+            className="btn-secondary"
           >
-            <Wallet className="w-4 h-4" />
+            <Wallet className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
             <span>Caja</span>
           </button>
           <button
             onClick={() => onNavigate('visitas')}
-            className="px-3.5 py-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold text-xs border border-white/20 transition-all flex items-center gap-1.5"
+            className="btn-secondary"
           >
-            <Truck className="w-4 h-4" />
+            <Truck className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
             <span>Visitas</span>
           </button>
         </div>
@@ -213,7 +215,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           title="Ventas de Hoy"
           value={`$${todayRevenue.toFixed(2)}`}
           subtitle={`${todaySales.length} transacciones registradas`}
-          icon={<DollarSign className="w-5 h-5" />}
+          icon={<DollarSign className="w-4 h-4" />}
           trend={salesTrend}
           onClick={() => onNavigate('ventas')}
         />
@@ -222,8 +224,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           title="Stock Bajo / Crítico"
           value={lowStockProducts.length}
           subtitle={`${zeroStockProducts.length} agotados`}
-          icon={<AlertTriangle className="w-5 h-5" />}
-          iconBg={lowStockProducts.length > 0 ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400' : 'bg-brand-500/10 text-brand-600'}
+          icon={<AlertTriangle className="w-4 h-4" />}
           onClick={() => onNavigate('productos')}
         />
 
@@ -231,109 +232,115 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           title="Visitas Proveedor Hoy"
           value={todayVisits.length}
           subtitle={`${activeVisits.length} en curso ahora`}
-          icon={<Truck className="w-5 h-5" />}
-          iconBg="bg-blue-500/10 text-blue-600 dark:text-blue-400"
+          icon={<Truck className="w-4 h-4" />}
           onClick={() => onNavigate('visitas')}
         />
 
         <StatCard
-          title="Valor Inventario (Costo)"
+          title="Valor de Inventario"
           value={`$${totalCostValuation.toFixed(2)}`}
           subtitle={`PVP Estimado: $${totalRetailValuation.toFixed(2)}`}
-          icon={<Boxes className="w-5 h-5" />}
-          iconBg="bg-purple-500/10 text-purple-600 dark:text-purple-400"
+          icon={<Boxes className="w-4 h-4" />}
           onClick={() => onNavigate('inventario')}
         />
       </div>
 
-      {/* Fila Secundaria de KPIs Específicos */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
-        <div className="rounded-xl bg-white dark:bg-slate-900 p-3.5 border border-slate-200 dark:border-slate-800 shadow-subtle">
-          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Ticket Promedio</p>
-          <p className="text-xl font-mono font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+      {/* Fila Secundaria de Indicadores Operativos (Franja Unificada) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 rounded-md bg-white dark:bg-[#0D1526] border border-[#D8E0EA] dark:border-[#1E2B44] divide-y lg:divide-y-0 lg:divide-x divide-[#E8EDF4] dark:divide-[#1E2B44]">
+        <div className="p-4">
+          <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-[0.08em]">Ticket Promedio</p>
+          <p className="text-lg font-mono font-semibold text-slate-900 dark:text-slate-100 mt-1">
             ${avgTicket.toFixed(2)}
           </p>
-          <span className="text-[10px] text-slate-400">Por venta registrada hoy</span>
+          <span className="text-[11px] text-slate-400">Promedio por operación hoy</span>
         </div>
 
-        <div className="rounded-xl bg-white dark:bg-slate-900 p-3.5 border border-slate-200 dark:border-slate-800 shadow-subtle">
-          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">En Cuarentena / Dañado</p>
-          <p className="text-xl font-mono font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+        <div className="p-4">
+          <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-[0.08em]">En Cuarentena / Dañado</p>
+          <p className="text-lg font-mono font-semibold text-slate-900 dark:text-slate-100 mt-1">
             {totalQuarantineUnits} <span className="text-xs font-sans text-slate-500 font-normal">unid.</span>
           </p>
-          <span className="text-[10px] text-slate-400">{openIncidents.length} incidencias abiertas</span>
+          <span className="text-[11px] text-slate-400">{openIncidents.length} incidencias abiertas</span>
         </div>
 
-        <div className="rounded-xl bg-white dark:bg-slate-900 p-3.5 border border-slate-200 dark:border-slate-800 shadow-subtle">
-          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Reposiciones Proveedor</p>
-          <p className="text-xl font-mono font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+        <div className="p-4">
+          <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-[0.08em]">Reposiciones Proveedor</p>
+          <p className="text-lg font-mono font-semibold text-slate-900 dark:text-slate-100 mt-1">
             {pendingReplacements.length} <span className="text-xs font-sans text-slate-500 font-normal">pendientes</span>
           </p>
-          <span className="text-[10px] text-slate-400">Compromisos de entrega</span>
+          <span className="text-[11px] text-slate-400">Compromisos vigentes</span>
         </div>
 
-        <div className="rounded-xl bg-white dark:bg-slate-900 p-3.5 border border-slate-200 dark:border-slate-800 shadow-subtle">
-          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Turno de Caja</p>
-          <p className="text-xl font-bold text-slate-900 dark:text-slate-100 mt-0.5 flex items-center gap-1.5">
-            <span className={clsx('w-2 h-2 rounded-full', activeCashSession ? 'bg-blue-500' : 'bg-slate-400')} />
-            {activeCashSession ? 'Abierto' : 'Cerrado'}
+        <div className="p-4">
+          <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-[0.08em]">Estado de Caja</p>
+          <p className="text-lg font-semibold text-slate-900 dark:text-slate-100 mt-1 flex items-center gap-2">
+            <span className={clsx('w-2 h-2 rounded-full', activeCashSession ? 'bg-[#059669]' : 'bg-slate-400')} />
+            {activeCashSession ? 'Turno Abierto' : 'Cerrado'}
           </p>
-          <span className="text-[10px] text-slate-400">
-            {activeCashSession ? `Fondo inicial: $${activeCashSession.opening_float}` : 'Requiere apertura'}
+          <span className="text-[11px] text-slate-400">
+            {activeCashSession ? `Fondo inicial: $${activeCashSession.opening_float}` : 'Requiere apertura de turno'}
           </span>
         </div>
       </div>
 
       {/* Gráficos y Desglose Visual */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Gráfico de Ventas Semanales */}
-        <div className="lg:col-span-2 rounded-xl bg-white dark:bg-slate-900 p-5 border border-slate-200 dark:border-slate-800 shadow-subtle space-y-4">
-          <div className="flex items-center justify-between">
+        <div className="lg:col-span-2 rounded-md bg-white dark:bg-[#0D1526] border border-[#D8E0EA] dark:border-[#1E2B44] overflow-hidden">
+          <div className="px-5 py-3.5 bg-[#F8FAFC] dark:bg-[#0A1120] border-b border-[#E8EDF4] dark:border-[#1E2B44] flex items-center justify-between">
             <div>
-              <h2 className="text-sm font-bold uppercase tracking-wider text-slate-800 dark:text-white">
+              <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-slate-800 dark:text-white">
                 Evolución de Ventas Semanales
               </h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                 Ingresos diarios consolidados en dólares estadounidenses (USD)
               </p>
             </div>
-            <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700">
-              <TrendingUp className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-[#121C30] px-2.5 py-1 rounded-sm border border-[#D8E0EA] dark:border-[#24324D]">
+              <TrendingUp className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400" />
               <span>Semana en Curso</span>
             </div>
           </div>
 
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={weeklyData}>
-                <CartesianGrid strokeDasharray="3 3" opacity={0.12} />
-                <XAxis dataKey="day" stroke="#94a3b8" fontSize={11} tickLine={false} />
-                <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} tickFormatter={(val) => `$${val}`} />
-                <Tooltip
-                  formatter={(value: any, _name: any, item: any) => {
-                    const count = item?.payload?.count || 0;
-                    return [`$${Number(value).toFixed(2)} (${count} venta${count === 1 ? '' : 's'})`, 'Ventas'];
-                  }}
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    border: '1px solid #1e293b',
-                    borderRadius: '6px',
-                    color: '#fff',
-                    fontSize: '11px',
-                  }}
-                />
-                <Bar dataKey="total" fill="#1e3a8a" radius={[3, 3, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <div className="p-5">
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={weeklyData}>
+                  <CartesianGrid strokeDasharray="3 3" opacity={0.12} />
+                  <XAxis dataKey="day" stroke="#64748b" fontSize={11} tickLine={false} />
+                  <YAxis stroke="#64748b" fontSize={11} tickLine={false} tickFormatter={(val) => `$${val}`} />
+                  <Tooltip
+                    formatter={(value: any, _name: any, item: any) => {
+                      const count = item?.payload?.count || 0;
+                      return [`$${Number(value).toFixed(2)} (${count} venta${count === 1 ? '' : 's'})`, 'Ventas'];
+                    }}
+                    contentStyle={{
+                      backgroundColor: '#0F172A',
+                      border: '1px solid #1E293B',
+                      borderRadius: '4px',
+                      color: '#fff',
+                      fontSize: '11px',
+                    }}
+                  />
+                  <Bar dataKey="total" fill="#0F172A" radius={[2, 2, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           </div>
         </div>
 
         {/* Métodos de Pago y Resumen de Caja */}
-        <div className="rounded-xl bg-white dark:bg-slate-900 p-5 border border-slate-200 dark:border-slate-800 shadow-subtle space-y-4">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-800 dark:text-white">
-            Ventas por Método de Pago
-          </h2>
-          <div className="h-44 w-full flex items-center justify-center">
+        <div className="rounded-md bg-white dark:bg-[#0D1526] border border-[#D8E0EA] dark:border-[#1E2B44] overflow-hidden flex flex-col">
+          <div className="px-5 py-3.5 bg-[#F8FAFC] dark:bg-[#0A1120] border-b border-[#E8EDF4] dark:border-[#1E2B44]">
+            <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-slate-800 dark:text-white">
+              Ventas por Método de Pago
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              Distribución por canal de cobro
+            </p>
+          </div>
+          <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
+            <div className="h-44 w-full flex items-center justify-center">
             {totalPaymentOperations > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
@@ -369,41 +376,42 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
             )}
           </div>
 
-          <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+          <div className="space-y-2 pt-3 border-t border-[#E8EDF4] dark:border-[#1E2B44] text-xs">
             {paymentData.map((p) => (
               <div key={p.name} className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: p.color }} />
-                  <span className="text-slate-600 dark:text-slate-300 text-[11px]">{p.name}</span>
+                  <span className="w-2 h-2 rounded-sm" style={{ backgroundColor: p.color }} />
+                  <span className="text-slate-600 dark:text-slate-300 text-[11px] font-medium">{p.name}</span>
                 </div>
-                <span className="font-mono font-bold text-slate-900 dark:text-white text-[11px]">{p.value} ventas</span>
+                <span className="font-mono font-semibold text-slate-900 dark:text-white text-[11px]">{p.value} ventas</span>
               </div>
             ))}
+          </div>
           </div>
         </div>
       </div>
 
       {/* Tablas Inferiores: Visitas Recientes y Productos con Alerta */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Visitas de Proveedores de Atención Inmediata */}
-        <div className="rounded-xl bg-white dark:bg-slate-900 p-5 border border-slate-200 dark:border-slate-800 shadow-subtle space-y-4">
-          <div className="flex items-center justify-between">
+        <div className="rounded-md bg-white dark:bg-[#0D1526] border border-[#D8E0EA] dark:border-[#1E2B44] overflow-hidden">
+          <div className="px-5 py-3.5 bg-[#F8FAFC] dark:bg-[#0A1120] border-b border-[#E8EDF4] dark:border-[#1E2B44] flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Truck className="w-4 h-4 text-slate-700 dark:text-slate-300" />
-              <h2 className="text-sm font-bold uppercase tracking-wider text-slate-800 dark:text-white">
+              <Truck className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+              <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-slate-800 dark:text-white">
                 Expedientes de Visitas Recientes
               </h2>
             </div>
             <button
               onClick={() => onNavigate('visitas')}
-              className="text-xs font-semibold text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white flex items-center gap-0.5"
+              className="text-xs font-semibold text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white flex items-center gap-0.5 cursor-pointer"
             >
               <span>Ver todas</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="space-y-2">
+          <div className="p-4 space-y-2">
             {visits.slice(0, 4).map((v) => (
               <div
                 key={v.id}
@@ -451,24 +459,24 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
         </div>
 
         {/* Productos Críticos para Reordenar */}
-        <div className="rounded-xl bg-white dark:bg-slate-900 p-5 border border-slate-200 dark:border-slate-800 shadow-subtle space-y-4">
-          <div className="flex items-center justify-between">
+        <div className="rounded-md bg-white dark:bg-[#0D1526] border border-[#D8E0EA] dark:border-[#1E2B44] overflow-hidden">
+          <div className="px-5 py-3.5 bg-[#F8FAFC] dark:bg-[#0A1120] border-b border-[#E8EDF4] dark:border-[#1E2B44] flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Package className="w-4 h-4 text-slate-700 dark:text-slate-300" />
-              <h2 className="text-sm font-bold uppercase tracking-wider text-slate-800 dark:text-white">
+              <Package className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+              <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-slate-800 dark:text-white">
                 Productos con Stock Crítico
               </h2>
             </div>
             <button
               onClick={() => onNavigate('productos')}
-              className="text-xs font-semibold text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white flex items-center gap-0.5"
+              className="text-xs font-semibold text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white flex items-center gap-0.5 cursor-pointer"
             >
               <span>Ver catálogo</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="space-y-2">
+          <div className="p-4 space-y-2">
             {lowStockProducts.slice(0, 4).map((p) => (
               <div
                 key={p.id}

@@ -21,7 +21,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             {label}
           </label>
         )}
-        <div className="relative rounded-lg shadow-sm">
+        <div className="relative rounded-md">
           {leftIcon && (
             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
               {leftIcon}
@@ -32,12 +32,12 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             ref={ref}
             className={twMerge(
               clsx(
-                'w-full px-3.5 py-2.5 rounded-lg bg-white dark:bg-slate-900 border text-slate-900 dark:text-slate-100 placeholder-slate-400 text-sm transition-all duration-150 focus:outline-none focus:ring-2',
+                'w-full px-3 py-2 rounded-md bg-white dark:bg-[#0A1120] border text-slate-900 dark:text-slate-100 placeholder-slate-400 text-sm transition-colors duration-150 focus:outline-none focus:ring-2',
                 error
-                  ? 'border-rose-500 focus:border-rose-500 focus:ring-rose-500/20'
-                  : 'border-slate-300 dark:border-slate-700 focus:border-brand-500 focus:ring-brand-500/20',
-                leftIcon && 'pl-10',
-                rightIcon && 'pr-10',
+                  ? 'border-rose-500 focus:border-rose-600 focus:ring-rose-500/15'
+                  : 'border-[#CBD5E1] dark:border-[#24324D] focus:border-brand-700 dark:focus:border-brand-500 focus:ring-brand-700/15',
+                leftIcon && 'pl-9',
+                rightIcon && 'pr-9',
                 className
               )
             )}

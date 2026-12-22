@@ -6,7 +6,13 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { UserProfile, UserRole } from '../types/database';
 import { PermissionKey, ROLE_DEFAULT_PERMISSIONS } from '../types/auth';
-import { db, DEFAULT_STORE_ID, isMasterAdmin as checkMasterAdmin, isStoreEffectivelySuspended } from '../lib/databaseState';
+import {
+  db,
+  DEFAULT_STORE_ID,
+  isMasterAdmin as checkMasterAdmin,
+  isStoreEffectivelySuspended,
+  isValidUUID,
+} from '../lib/databaseState';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
 interface AuthContextType {
@@ -122,14 +128,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const session = authRes?.data?.session;
           if (session?.user?.email) {
             const userEmail = session.user.email.toLowerCase();
-            const foundProfile = profilesList.find((p) => p.email.toLowerCase() === userEmail);
+            let foundProfile = profilesList.find((p) => p.email.toLowerCase() === userEmail);
             if (foundProfile && foundProfile.is_active) {
+              const metaStoreId = session.user.user_metadata?.store_id as string | undefined;
+              if (
+                metaStoreId &&
+                isValidUUID(metaStoreId) &&
+                metaStoreId !== DEFAULT_STORE_ID &&
+                (!foundProfile.store_id || foundProfile.store_id === DEFAULT_STORE_ID)
+              ) {
+                foundProfile = { ...foundProfile, store_id: metaStoreId };
+                db.mergeRemoteProfiles([foundProfile]);
+                void supabase.from('profiles').update({ store_id: metaStoreId }).eq('email', userEmail);
+              }
               const targetStore = foundProfile.store_id || DEFAULT_STORE_ID;
-              if (!checkMasterAdmin(foundProfile)) {
-                db.setActiveStore(targetStore);
+              if (!checkMasterAdmin(foundProfile, db.getSnapshot().stores)) {
+                db.lockTenantStore(targetStore);
+              } else {
+                db.clearTenantLock();
               }
               setUser(foundProfile);
               setStoredSession(foundProfile);
+              void db.syncWithSupabase();
               setIsLoading(false);
               return;
             }
@@ -144,16 +164,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const savedSession = getStoredSession();
         if (savedSession) {
           const parsed = JSON.parse(savedSession);
-          const activeProfile = profilesList.find(
+          let activeProfile = profilesList.find(
             (p) => p.email.toLowerCase() === (parsed.email || '').toLowerCase()
           );
           if (activeProfile && activeProfile.is_active) {
+            if (
+              parsed?.store_id &&
+              isValidUUID(parsed.store_id) &&
+              parsed.store_id !== DEFAULT_STORE_ID &&
+              (!activeProfile.store_id || activeProfile.store_id === DEFAULT_STORE_ID)
+            ) {
+              activeProfile = { ...activeProfile, store_id: parsed.store_id };
+            }
             const targetStore = activeProfile.store_id || DEFAULT_STORE_ID;
-            if (!checkMasterAdmin(activeProfile)) {
-              db.setActiveStore(targetStore);
+            if (!checkMasterAdmin(activeProfile, db.getSnapshot().stores)) {
+              db.lockTenantStore(targetStore);
+            } else {
+              db.clearTenantLock();
             }
             setUser(activeProfile);
             setStoredSession(activeProfile);
+            void db.syncWithSupabase();
             setIsLoading(false);
             return;
           } else {
@@ -207,11 +238,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             email: cleanEmail,
             password,
           });
+          const metaStoreId = authData?.user?.user_metadata?.store_id as string | undefined;
           if (authData?.user && !targetProfile) {
-            // Si el usuario existe en Supabase Auth pero no en profiles, crearlo
+            // Si el usuario existe en Supabase Auth pero no en profiles, crearlo respetando su store_id
             const autoRole: UserRole = (authData.user.user_metadata?.role as UserRole) || 'administrador';
             const autoName = authData.user.user_metadata?.full_name || cleanEmail.split('@')[0] || 'Usuario';
-            const autoStoreId = authData.user.user_metadata?.store_id || DEFAULT_STORE_ID;
+            const autoStoreId = metaStoreId && isValidUUID(metaStoreId) ? metaStoreId : DEFAULT_STORE_ID;
             targetProfile = {
               id: authData.user.id,
               email: cleanEmail,
@@ -223,17 +255,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               created_at: new Date().toISOString(),
             };
 
-            await supabase.from('profiles').upsert({
-              id: targetProfile.id,
-              email: targetProfile.email,
-              full_name: targetProfile.full_name,
-              role: targetProfile.role,
-              store_id: autoStoreId,
-              is_active: true,
-              phone: targetProfile.phone,
-              updated_at: new Date().toISOString(),
-            });
+            await supabase.from('profiles').upsert(
+              {
+                id: targetProfile.id,
+                email: targetProfile.email,
+                full_name: targetProfile.full_name,
+                role: targetProfile.role,
+                store_id: autoStoreId,
+                is_active: true,
+                phone: targetProfile.phone,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: 'email' }
+            );
             db.mergeRemoteProfiles([targetProfile]);
+          } else if (
+            targetProfile &&
+            metaStoreId &&
+            isValidUUID(metaStoreId) &&
+            metaStoreId !== DEFAULT_STORE_ID &&
+            (!targetProfile.store_id || targetProfile.store_id === DEFAULT_STORE_ID)
+          ) {
+            // Reparación automática: si el trigger de Supabase dejó store_id NULL/Matriz pero Auth metadata tiene su organización real, imponerla
+            targetProfile = { ...targetProfile, store_id: metaStoreId };
+            db.mergeRemoteProfiles([targetProfile]);
+            void supabase
+              .from('profiles')
+              .update({ store_id: metaStoreId, updated_at: new Date().toISOString() })
+              .eq('email', cleanEmail);
           }
         }
       } catch (err) {
@@ -260,20 +309,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Verificar si la organización del usuario fue desactivada o venció su período programado
     const assignedStoreId = targetProfile.store_id || DEFAULT_STORE_ID;
     const allStores = db.getSnapshot().stores;
-    if (!checkMasterAdmin(targetProfile, allStores)) {
+    const userIsMaster = checkMasterAdmin(targetProfile, allStores);
+    if (!userIsMaster) {
       const assignedStore = db.getStoreById(assignedStoreId);
       const suspension = isStoreEffectivelySuspended(assignedStore);
       if (suspension.suspended) {
         return { success: false, error: suspension.reason };
       }
+      // Bloquear estrictamente la sesión a la organización asignada (0 fuga hacia Matriz)
+      db.lockTenantStore(assignedStoreId);
+    } else {
+      db.clearTenantLock();
+      db.setActiveStore(assignedStoreId);
     }
-
-    // Aislar inmediatamente la sesión en la organización/tienda asignada al usuario
-    db.setActiveStore(assignedStoreId);
 
     // Establecer usuario en el estado de la aplicación y persistir la sesión
     setUser(targetProfile);
     setStoredSession(targetProfile);
+
+    // Sincronizar de inmediato en el contexto aislado del usuario
+    void db.syncWithSupabase();
 
     // Registrar bitácora de auditoría en Supabase
     db.addAuditLog(
@@ -301,7 +356,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     setUser(null);
     clearStoredSession();
-    db.setActiveStore(DEFAULT_STORE_ID);
+    db.clearOperationalCacheOnLogout();
   };
 
   const resetPassword = async (email: string): Promise<{ success: boolean; error?: string }> => {

@@ -19,7 +19,6 @@ import {
   Settings,
   ChevronLeft,
   ChevronRight,
-  Sparkles,
   X,
   Smartphone,
   LogOut,
@@ -112,14 +111,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       <aside
         className={clsx(
-          'fixed top-0 left-0 z-50 h-screen transition-transform lg:transition-all duration-300 bg-white dark:bg-navy-900 border-r border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl lg:shadow-none',
-          isMobileOpen ? 'translate-x-0 w-80 max-w-[88vw]' : '-translate-x-full lg:translate-x-0',
+          'fixed top-0 left-0 z-50 h-screen transition-transform lg:transition-all duration-300 bg-white dark:bg-[#0B1220] text-slate-800 dark:text-slate-200 border-r border-[#E2E8F0] dark:border-[#1A253A] flex flex-col shadow-xl lg:shadow-none',
+          isMobileOpen ? 'translate-x-0 w-72 max-w-[86vw]' : '-translate-x-full lg:translate-x-0',
           collapsed ? 'lg:w-20' : 'lg:w-64'
         )}
       >
-        {/* Brand Header con soporte para Notch de iPhone */}
-        <div className="min-h-16 pt-[env(safe-area-inset-top,0px)] flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
-          <div className="flex items-center gap-2.5 overflow-hidden">
+        {/* Brand Header Corporativo Blanco */}
+        <div className="min-h-14 pt-[env(safe-area-inset-top,0px)] flex items-center justify-between px-4 py-3 border-b border-[#E2E8F0] dark:border-[#1A253A] shrink-0">
+          <div className="flex items-center gap-3 overflow-hidden">
             <img
               src={settings?.logo_url || DEFAULT_LOGO_URL}
               onError={(e) => {
@@ -128,17 +127,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               alt="Logo"
               className={clsx(
-                'object-cover rounded-xl shadow-sm shrink-0 bg-slate-900 p-0.5',
-                collapsed ? 'mx-auto w-9 h-9' : 'w-9 h-9'
+                'object-cover rounded-md border border-[#E2E8F0] dark:border-white/15 shrink-0 bg-white',
+                collapsed ? 'mx-auto w-8 h-8' : 'w-8 h-8'
               )}
             />
             {(!collapsed || isMobileOpen) && (
               <div className="leading-tight truncate">
-                <span className="font-extrabold text-sm tracking-tight text-slate-900 dark:text-white block truncate">
-                  ERP / POS Ecuador
+                <span className="font-semibold text-[13px] tracking-tight text-slate-900 dark:text-white block truncate">
+                  {settings?.store_name || 'ERP / POS Ecuador'}
                 </span>
-                <p className="text-[10px] uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400">
-                  Gestión Integral
+                <p className="text-[10px] uppercase tracking-[0.09em] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                  Gestión Empresarial
                 </p>
               </div>
             )}
@@ -147,17 +146,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {/* Botón cerrar en móvil */}
           <button
             onClick={onCloseMobile}
-            className="lg:hidden p-2 rounded-xl text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+            className="lg:hidden p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white bg-slate-100 dark:bg-[#131E32] hover:bg-slate-200 dark:hover:bg-[#1B2A44] transition-colors"
             title="Cerrar menú"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
 
           {/* Botón colapsar en desktop */}
           <button
             onClick={onToggleCollapse}
             className={clsx(
-              'hidden lg:block p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors',
+              'hidden lg:block p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#131E32] transition-colors',
               collapsed && 'mx-auto'
             )}
             title={collapsed ? 'Expandir menú' : 'Colapsar menú'}
@@ -167,16 +166,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
       {/* Nav List */}
-      <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6 pb-[calc(2rem+env(safe-area-inset-bottom,0px))]">
+      <div className="flex-1 overflow-y-auto px-3 py-4 space-y-5 pb-[calc(2rem+env(safe-area-inset-bottom,0px))]">
         {navGroups.map((group, gIdx) => {
           // Filtrar items según permisos
           const visibleItems = group.items.filter((item) => !item.permission || hasPermission(item.permission));
           if (visibleItems.length === 0) return null;
 
           return (
-            <div key={gIdx} className="space-y-1">
+            <div key={gIdx} className="space-y-0.5">
               {(!collapsed || isMobileOpen) && (
-                <p className="px-3 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2">
+                <p className="px-2.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-slate-400 dark:text-slate-500 mb-1.5">
                   {group.group}
                 </p>
               )}
@@ -191,24 +190,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     }}
                     title={collapsed && !isMobileOpen ? item.label : undefined}
                     className={clsx(
-                      'w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium transition-all duration-150 relative group cursor-pointer',
+                      'w-full flex items-center gap-3 px-2.5 py-2 rounded-md text-[13px] transition-colors duration-150 relative group cursor-pointer',
                       isActive
-                        ? 'bg-slate-900 text-white shadow-sm font-semibold'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white',
+                        ? 'bg-[#F1F5F9] dark:bg-[#162238] text-[#0F1E36] dark:text-white font-semibold'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-[#F8FAFC] dark:hover:bg-[#121C2E] hover:text-slate-900 dark:hover:text-slate-100 font-medium',
                       collapsed && !isMobileOpen && 'justify-center px-0'
                     )}
                   >
-                    <span className={clsx('shrink-0', isActive ? 'text-white' : 'text-slate-400 dark:text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200')}>
+                    {isActive && (
+                      <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-[#0F1E36] dark:bg-[#3B82F6]" />
+                    )}
+                    <span className={clsx('shrink-0 [&>svg]:w-[17px] [&>svg]:h-[17px]', isActive ? 'text-[#0F1E36] dark:text-[#60A5FA]' : 'text-slate-400 dark:text-slate-500 group-hover:text-slate-700 dark:group-hover:text-slate-300')}>
                       {item.icon}
                     </span>
 
                     {(!collapsed || isMobileOpen) && <span className="truncate">{item.label}</span>}
-
-                    {item.highlight && (!collapsed || isMobileOpen) && (
-                      <span className="ml-auto inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-bold rounded-full bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                        <Sparkles className="w-2.5 h-2.5" /> Clave
-                      </span>
-                    )}
                   </button>
                 );
               })}
@@ -217,7 +213,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </div>
 
-      {/* Botón para instalar PWA en celular */}
+      {/* Acceso discreto para instalar PWA */}
       <div className="px-3 pb-2">
         <button
           type="button"
@@ -226,16 +222,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
             window.dispatchEvent(new CustomEvent('open-pwa-install'));
           }}
           className={clsx(
-            'w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer',
-            'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-sm',
+            'w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer',
+            'bg-[#F8FAFC] hover:bg-slate-100 dark:bg-[#111B2E] dark:hover:bg-[#17253F] text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white border border-[#E2E8F0] dark:border-[#1E2E4A]',
             collapsed && !isMobileOpen && 'justify-center px-0'
           )}
-          title="Descargar e instalar aplicación en tu celular"
+          title="Instalar aplicación de escritorio o móvil"
         >
-          <Smartphone className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <Smartphone className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
           {(!collapsed || isMobileOpen) && (
             <span className="truncate text-[11px]">
-              Descargar App Celular
+              Instalar App Móvil
             </span>
           )}
         </button>
@@ -243,14 +239,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* User profile compact footer */}
       {user && (
-        <div className="p-3 border-t border-slate-200 dark:border-slate-800 shrink-0 bg-slate-50/50 dark:bg-slate-850/40 space-y-2">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200 flex items-center justify-center font-bold text-xs uppercase shrink-0">
+        <div className="p-3 border-t border-[#E2E8F0] dark:border-[#1A253A] shrink-0 bg-[#FAFBFC] dark:bg-[#080E1A] space-y-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-md bg-[#0F1E36] dark:bg-[#162238] text-white dark:text-slate-200 flex items-center justify-center font-semibold text-xs uppercase shrink-0">
               {user.full_name.slice(0, 2)}
             </div>
             {(!collapsed || isMobileOpen) && (
               <div className="truncate flex-1">
-                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                   {user.full_name}
                 </p>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium truncate">
@@ -266,12 +262,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               await logout();
             }}
             className={clsx(
-              'w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-transparent hover:border-rose-200 dark:hover:border-rose-900 transition-all cursor-pointer',
+              'w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-transparent hover:border-rose-200 dark:hover:border-rose-900/60 transition-colors cursor-pointer',
               collapsed && !isMobileOpen && 'justify-center px-0'
             )}
             title="Cerrar Sesión del sistema"
           >
-            <LogOut className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
             {(!collapsed || isMobileOpen) && <span>Cerrar Sesión</span>}
           </button>
         </div>

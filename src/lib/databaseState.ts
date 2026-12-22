@@ -475,6 +475,7 @@ class DatabaseEngine {
   private pendingSyncIds: Set<string> = new Set();
   private storeSettings: Record<string, SystemSettings> = {};
   private activeStoreId: string = DEFAULT_STORE_ID;
+  private lockedStoreId: string | null = null;
   private isResetting: boolean = false;
 
   constructor() {
@@ -527,10 +528,27 @@ class DatabaseEngine {
     );
 
     const savedActiveStore = this.loadActiveStoreId();
-    this.activeStoreId =
-      savedActiveStore && baseData.stores.some((s) => s.id === savedActiveStore)
-        ? savedActiveStore
-        : DEFAULT_STORE_ID;
+    const savedSession = this.loadSavedSessionProfile();
+
+    if (savedSession && !isMasterAdmin(savedSession, baseData.stores)) {
+      const sessionStoreId = savedSession.store_id || DEFAULT_STORE_ID;
+      if (sessionStoreId !== DEFAULT_STORE_ID) {
+        this.lockedStoreId = sessionStoreId;
+        this.activeStoreId = sessionStoreId;
+        this.purgeNonTenantData(baseData, sessionStoreId);
+      } else {
+        this.activeStoreId = DEFAULT_STORE_ID;
+      }
+    } else if (!savedSession && !isTestEnvironment) {
+      // Sin sesión iniciada (pantalla de login): no mantener datos operativos de ninguna tienda en RAM
+      this.activeStoreId = DEFAULT_STORE_ID;
+      this.clearOperationalArrays(baseData);
+    } else {
+      this.activeStoreId =
+        savedActiveStore && baseData.stores.some((s) => s.id === savedActiveStore)
+          ? savedActiveStore
+          : DEFAULT_STORE_ID;
+    }
     baseData.activeStoreId = this.activeStoreId;
 
     if (!this.storeSettings[DEFAULT_STORE_ID]) {
@@ -545,6 +563,70 @@ class DatabaseEngine {
     this.ensureStoreResources(this.activeStoreId);
     this.syncWithSupabase();
     this.initRealtime();
+  }
+
+  private loadSavedSessionProfile(): UserProfile | null {
+    if (isTestEnvironment) return null;
+    try {
+      const raw =
+        (typeof localStorage !== 'undefined' && localStorage.getItem('erp_pos_ecuador_session')) ||
+        (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('erp_pos_ecuador_session')) ||
+        null;
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && parsed.email ? (parsed as UserProfile) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private clearOperationalArrays(snapshot: DatabaseSnapshot) {
+    snapshot.products = [];
+    snapshot.suppliers = [];
+    snapshot.customers = [];
+    snapshot.visits = [];
+    snapshot.visitItems = [];
+    snapshot.incidents = [];
+    snapshot.returns = [];
+    snapshot.exchanges = [];
+    snapshot.replacements = [];
+    snapshot.movements = [];
+    snapshot.cashSessions = [];
+    snapshot.cashMovements = [];
+    snapshot.sales = [];
+    snapshot.saleItems = [];
+    snapshot.electronicDocs = [];
+    snapshot.internalDocs = [];
+    snapshot.purchaseOrders = [];
+    snapshot.emailQueue = [];
+    snapshot.notifications = [];
+    snapshot.auditLogs = [];
+  }
+
+  private purgeNonTenantData(snapshot: DatabaseSnapshot, storeId: string) {
+    if (!storeId || storeId === DEFAULT_STORE_ID) return;
+    const match = (item: { store_id?: string | null } | null | undefined) =>
+      Boolean(item && item.store_id === storeId);
+    snapshot.products = (snapshot.products || []).filter(match);
+    snapshot.suppliers = (snapshot.suppliers || []).filter(match);
+    snapshot.customers = (snapshot.customers || []).filter(match);
+    snapshot.visits = (snapshot.visits || []).filter(match);
+    snapshot.visitItems = (snapshot.visitItems || []).filter(match);
+    snapshot.incidents = (snapshot.incidents || []).filter(match);
+    snapshot.returns = (snapshot.returns || []).filter(match);
+    snapshot.exchanges = (snapshot.exchanges || []).filter(match);
+    snapshot.replacements = (snapshot.replacements || []).filter(match);
+    snapshot.movements = (snapshot.movements || []).filter(match);
+    snapshot.cashSessions = (snapshot.cashSessions || []).filter(match);
+    snapshot.cashMovements = (snapshot.cashMovements || []).filter(match);
+    snapshot.sales = (snapshot.sales || []).filter(match);
+    snapshot.saleItems = (snapshot.saleItems || []).filter(match);
+    snapshot.electronicDocs = (snapshot.electronicDocs || []).filter(match);
+    snapshot.internalDocs = (snapshot.internalDocs || []).filter(match);
+    snapshot.purchaseOrders = (snapshot.purchaseOrders || []).filter(match);
+    snapshot.emailQueue = (snapshot.emailQueue || []).filter(match);
+    snapshot.notifications = (snapshot.notifications || []).filter(match);
+    snapshot.auditLogs = (snapshot.auditLogs || []).filter(match);
   }
 
   private loadDeletedStoreIds(): Set<string> {
@@ -701,11 +783,65 @@ class DatabaseEngine {
 
   private belongsToStore(item: { store_id?: string | null } | null | undefined, storeId: string): boolean {
     if (!item) return false;
-    return (item.store_id || DEFAULT_STORE_ID) === storeId;
+    // Aislamiento estricto: cualquier organización distinta a la Matriz SOLO puede ver filas explícitamente marcadas con su store_id
+    if (storeId !== DEFAULT_STORE_ID) {
+      return item.store_id === storeId;
+    }
+    return !item.store_id || item.store_id === DEFAULT_STORE_ID;
   }
 
   private belongsToActiveStore(item: { store_id?: string | null } | null | undefined): boolean {
-    return this.belongsToStore(item, this.activeStoreId);
+    const effectiveStoreId = this.lockedStoreId || this.activeStoreId;
+    return this.belongsToStore(item, effectiveStoreId);
+  }
+
+  // Bloqueo estricto de organización para usuarios que NO son Administrador Maestro de la Matriz
+  public lockTenantStore(storeId: string) {
+    if (!storeId || storeId === DEFAULT_STORE_ID) {
+      this.lockedStoreId = null;
+      return;
+    }
+    this.lockedStoreId = storeId;
+    this.activeStoreId = storeId;
+    this.data.activeStoreId = storeId;
+    // Purgar inmediatamente de RAM cualquier dato de la Matriz o de otras organizaciones
+    this.purgeNonTenantData(this.data, storeId);
+    this.ensureStoreResources(storeId);
+    this.data.settings = { ...this.storeSettings[storeId] };
+    this.saveActiveStoreId(storeId);
+    this.saveStoreSettings();
+    this.saveToStorage();
+    this.notify();
+  }
+
+  // Limpia toda la caché operativa en RAM y localStorage al cerrar sesión para evitar mezclas entre usuarios en el mismo navegador
+  public clearOperationalCacheOnLogout() {
+    this.lockedStoreId = null;
+    this.activeStoreId = DEFAULT_STORE_ID;
+    this.data.activeStoreId = DEFAULT_STORE_ID;
+    this.clearOperationalArrays(this.data);
+    this.pendingSyncIds.clear();
+    if (!isTestEnvironment) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem(STATE_STORAGE_KEY);
+          localStorage.removeItem(ACTIVE_STORE_KEY);
+          localStorage.removeItem(STORE_SETTINGS_KEY);
+          localStorage.removeItem(PENDING_SYNC_KEY);
+        }
+      } catch {
+        // Ignorar
+      }
+    }
+    this.notify();
+  }
+
+  public clearTenantLock() {
+    this.lockedStoreId = null;
+  }
+
+  public getLockedStoreId(): string | null {
+    return this.lockedStoreId;
   }
 
   private createConsumidorFinalForStore(storeId: string): Customer {
@@ -777,7 +913,7 @@ class DatabaseEngine {
   }
 
   public getActiveStoreId(): string {
-    return this.activeStoreId;
+    return this.lockedStoreId || this.activeStoreId;
   }
 
   public getStoreById(storeId?: string | null): Store | undefined {
@@ -786,7 +922,9 @@ class DatabaseEngine {
   }
 
   public setActiveStore(storeId?: string | null) {
-    const targetId = storeId || DEFAULT_STORE_ID;
+    const requestedId = storeId || DEFAULT_STORE_ID;
+    // Si la sesión está bloqueada a una organización cliente, JAMÁS permitir cambiar a otra tienda (ni a la Matriz)
+    const targetId = this.lockedStoreId ? this.lockedStoreId : requestedId;
     if (this.activeStoreId === targetId && this.storeSettings[targetId]) {
       return;
     }
@@ -803,9 +941,9 @@ class DatabaseEngine {
   private async upsertStoreToSupabase(store: Store, settings: SystemSettings): Promise<boolean> {
     if (!isSupabaseConfigured || !supabase) return false;
     const sb = supabase;
-    const storePayload: Record<string, any> = {
+    const buildPayload = (codeOverride?: string): Record<string, any> => ({
       id: store.id,
-      code: (store.code || 'TDA-001').slice(0, 10),
+      code: (codeOverride || store.code || 'TDA-001').slice(0, 10),
       name: store.name,
       trade_name: store.trade_name || store.name,
       ruc: (store.ruc || '1790012345001').slice(0, 13),
@@ -822,23 +960,34 @@ class DatabaseEngine {
       auto_deactivate_at: store.auto_deactivate_at || null,
       suspension_reason: store.suspension_reason || null,
       updated_at: new Date().toISOString(),
+    });
+
+    const tryUpsert = async (payload: Record<string, any>) => {
+      let res = await this.execSupabaseResult('Supabase stores upsert', sb.from('stores').upsert(payload));
+      if (!res.ok && isColumnMissingError(res.error)) {
+        const {
+          announcement_enabled: _a1,
+          announcement_text: _a2,
+          announcement_type: _a3,
+          auto_deactivate_at: _a4,
+          suspension_reason: _a5,
+          ...midPayload
+        } = payload;
+        res = await this.execSupabaseResult('Supabase stores upsert without control cols', sb.from('stores').upsert(midPayload));
+        if (!res.ok && isColumnMissingError(res.error)) {
+          const { logo_url: _omit, ...fallbackStorePayload } = midPayload;
+          res = await this.execSupabaseResult('Supabase stores upsert fallback', sb.from('stores').upsert(fallbackStorePayload));
+        }
+      }
+      return res;
     };
 
-    let res = await this.execSupabaseResult('Supabase stores upsert', sb.from('stores').upsert(storePayload));
-    if (!res.ok && isColumnMissingError(res.error)) {
-      const {
-        announcement_enabled: _a1,
-        announcement_text: _a2,
-        announcement_type: _a3,
-        auto_deactivate_at: _a4,
-        suspension_reason: _a5,
-        ...midPayload
-      } = storePayload;
-      res = await this.execSupabaseResult('Supabase stores upsert without control cols', sb.from('stores').upsert(midPayload));
-      if (!res.ok && isColumnMissingError(res.error)) {
-        const { logo_url: _omit, ...fallbackStorePayload } = midPayload;
-        res = await this.execSupabaseResult('Supabase stores upsert fallback', sb.from('stores').upsert(fallbackStorePayload));
-      }
+    let res = await tryUpsert(buildPayload());
+    // Si el código de tienda colisionó en Supabase (ej. TDA-002 ya existía), regenerar código único y reintentar
+    if (!res.ok && res.error?.code === '23505') {
+      const uniqueCode = `TDA-${store.id.slice(0, 6).toUpperCase()}`.slice(0, 10);
+      store.code = uniqueCode;
+      res = await tryUpsert(buildPayload(uniqueCode));
     }
 
     if (res.ok) {
@@ -894,12 +1043,13 @@ class DatabaseEngine {
   private async insertSupabaseTenantRow(
     table: string,
     payload: Record<string, any>,
-    storeId: string = this.activeStoreId,
+    storeId: string = this.getActiveStoreId(),
     recordId?: string
   ): Promise<{ ok: boolean; error?: { code?: string; message?: string } }> {
     if (!isSupabaseConfigured || !supabase) return { ok: false };
     const sb = supabase;
-    const withStore = { ...payload, store_id: storeId };
+    const effectiveStoreId = storeId || this.getActiveStoreId();
+    const withStore = { ...payload, store_id: effectiveStoreId };
     const res = await this.execSupabaseResult(`Supabase ${table} insert`, sb.from(table).insert(withStore));
     if (res.ok) {
       if (recordId) this.clearPendingSync(recordId);
@@ -907,7 +1057,7 @@ class DatabaseEngine {
     }
     if (isColumnMissingError(res.error)) {
       // Solo reintentar sin store_id para la tienda principal (evita mezclar datos de otras organizaciones antes de correr el SQL multi-tienda)
-      if (storeId === DEFAULT_STORE_ID) {
+      if (effectiveStoreId === DEFAULT_STORE_ID) {
         const retryRes = await this.execSupabaseResult(`Supabase ${table} insert legacy`, sb.from(table).insert(payload));
         if (retryRes.ok && recordId) this.clearPendingSync(recordId);
         return retryRes;
@@ -999,8 +1149,13 @@ class DatabaseEngine {
         ...p,
         store_id: p.store_id || DEFAULT_STORE_ID,
       }));
-    const merged = [...filteredRemote, ...localOnly];
-    if (merged.length > 0) {
+    const lockedTenantId =
+      this.lockedStoreId && this.lockedStoreId !== DEFAULT_STORE_ID ? this.lockedStoreId : null;
+    const mergedRaw = [...filteredRemote, ...localOnly];
+    const merged = lockedTenantId
+      ? mergedRaw.filter((p) => p.store_id === lockedTenantId)
+      : mergedRaw;
+    if (merged.length > 0 || lockedTenantId) {
       this.data.profiles = merged;
       this.saveToStorage();
       this.notify();
@@ -1469,10 +1624,19 @@ class DatabaseEngine {
     localList: T[],
     mergeFields?: (remoteItem: T, localItem: T) => T
   ): T[] {
-    const localById = new Map(localList.map((item) => [item.id, item]));
-    const remoteIds = new Set(remoteList.map((item) => item.id));
+    const lockedTenantId =
+      this.lockedStoreId && this.lockedStoreId !== DEFAULT_STORE_ID ? this.lockedStoreId : null;
+    const scopedRemote = lockedTenantId
+      ? remoteList.filter((item) => item.store_id === lockedTenantId)
+      : remoteList;
+    const scopedLocal = lockedTenantId
+      ? localList.filter((item) => item.store_id === lockedTenantId)
+      : localList;
 
-    const mergedRemote = remoteList.map((remoteItem) => {
+    const localById = new Map(scopedLocal.map((item) => [item.id, item]));
+    const remoteIds = new Set(scopedRemote.map((item) => item.id));
+
+    const mergedRemote = scopedRemote.map((remoteItem) => {
       const localItem = localById.get(remoteItem.id);
       if (!localItem) {
         return { ...remoteItem, store_id: remoteItem.store_id || DEFAULT_STORE_ID };
@@ -1487,7 +1651,7 @@ class DatabaseEngine {
       };
     });
 
-    const localPendingOnly = localList.filter(
+    const localPendingOnly = scopedLocal.filter(
       (item) =>
         !remoteIds.has(item.id) &&
         (this.pendingSyncIds.has(item.id) || (item.store_id && item.store_id !== DEFAULT_STORE_ID))
@@ -1551,7 +1715,7 @@ class DatabaseEngine {
     }
   }
 
-  // Sincronización completa con Supabase PostgreSQL
+  // Sincronización completa con Supabase PostgreSQL (con aislamiento estricto por organización)
   public async syncWithSupabase(): Promise<DatabaseSnapshot> {
     if (this.isResetting) {
       return this.getSnapshot();
@@ -1562,6 +1726,45 @@ class DatabaseEngine {
       return this.getSnapshot();
     }
     try {
+      const sb = supabase;
+      const lockedTenantId =
+        this.lockedStoreId && this.lockedStoreId !== DEFAULT_STORE_ID ? this.lockedStoreId : null;
+      const hasAuthenticatedSession =
+        isTestEnvironment || Boolean(lockedTenantId) || Boolean(this.loadSavedSessionProfile());
+
+      // Helper seguro por organización:
+      // - Sin sesión iniciada (pantalla /login): no descarga datos operativos de ninguna tienda.
+      // - Con sesión bloqueada a una tienda cliente: consulta ÚNICAMENTE sus filas en Supabase.
+      //   Si falta la columna store_id en la nube, devuelve [] (EN 0) y JAMÁS trae datos de la Matriz.
+      const fetchTenantRows = async (
+        table: string,
+        orderColumn = 'created_at',
+        ascending = false
+      ): Promise<{ data: any[] | null; error?: any }> => {
+        if (!hasAuthenticatedSession) {
+          return { data: [] };
+        }
+        try {
+          if (lockedTenantId) {
+            const { data, error } = await sb
+              .from(table)
+              .select('*')
+              .eq('store_id', lockedTenantId)
+              .order(orderColumn, { ascending });
+            if (error) {
+              console.warn(`Tenant-scoped fetch ${table} notice:`, error.message || error);
+              return { data: [], error };
+            }
+            return { data: Array.isArray(data) ? data : [] };
+          }
+          const { data, error } = await sb.from(table).select('*').order(orderColumn, { ascending });
+          return { data: Array.isArray(data) ? data : null, error };
+        } catch (err) {
+          console.warn(`Fetch ${table} warning:`, err);
+          return { data: lockedTenantId ? [] : null, error: err };
+        }
+      };
+
       const [
         { data: storesData },
         { data: prods, error: prodsErr },
@@ -1586,28 +1789,32 @@ class DatabaseEngine {
         { data: settingsData },
         { data: profsData },
       ] = await Promise.all([
-        supabase.from('stores').select('*').order('created_at', { ascending: true }),
-        supabase.from('products').select('*').order('created_at', { ascending: false }),
-        supabase.from('product_categories').select('*').order('name', { ascending: true }),
-        supabase.from('suppliers').select('*').order('business_name', { ascending: true }),
-        supabase.from('supplier_visits').select('*').order('created_at', { ascending: false }),
-        supabase.from('supplier_visit_items').select('*').order('created_at', { ascending: false }),
-        supabase.from('supplier_incidents').select('*').order('created_at', { ascending: false }),
-        supabase.from('supplier_returns').select('*').order('created_at', { ascending: false }),
-        supabase.from('supplier_exchanges').select('*').order('created_at', { ascending: false }),
-        supabase.from('supplier_replacements').select('*').order('created_at', { ascending: false }),
-        supabase.from('inventory_movements').select('*').order('created_at', { ascending: false }),
-        supabase.from('customers').select('*').order('created_at', { ascending: false }),
-        supabase.from('cash_sessions').select('*').order('created_at', { ascending: false }),
-        supabase.from('cash_movements').select('*').order('created_at', { ascending: false }),
-        supabase.from('sales').select('*').order('created_at', { ascending: false }),
-        supabase.from('sale_items').select('*').order('created_at', { ascending: false }),
-        supabase.from('electronic_documents').select('*').order('created_at', { ascending: false }),
-        supabase.from('internal_documents').select('*').order('created_at', { ascending: false }),
-        supabase.from('purchase_orders').select('*').order('created_at', { ascending: false }),
-        supabase.from('audit_logs').select('*').order('created_at', { ascending: false }),
-        supabase.from('system_settings').select('*'),
-        supabase.from('profiles').select('*').order('created_at', { ascending: true }),
+        sb.from('stores').select('*').order('created_at', { ascending: true }),
+        fetchTenantRows('products', 'created_at', false),
+        sb.from('product_categories').select('*').order('name', { ascending: true }),
+        fetchTenantRows('suppliers', 'business_name', true),
+        fetchTenantRows('supplier_visits', 'created_at', false),
+        fetchTenantRows('supplier_visit_items', 'created_at', false),
+        fetchTenantRows('supplier_incidents', 'created_at', false),
+        fetchTenantRows('supplier_returns', 'created_at', false),
+        fetchTenantRows('supplier_exchanges', 'created_at', false),
+        fetchTenantRows('supplier_replacements', 'created_at', false),
+        fetchTenantRows('inventory_movements', 'created_at', false),
+        fetchTenantRows('customers', 'created_at', false),
+        fetchTenantRows('cash_sessions', 'created_at', false),
+        fetchTenantRows('cash_movements', 'created_at', false),
+        fetchTenantRows('sales', 'created_at', false),
+        fetchTenantRows('sale_items', 'created_at', false),
+        fetchTenantRows('electronic_documents', 'created_at', false),
+        fetchTenantRows('internal_documents', 'created_at', false),
+        fetchTenantRows('purchase_orders', 'created_at', false),
+        fetchTenantRows('audit_logs', 'created_at', false),
+        lockedTenantId
+          ? sb.from('system_settings').select('*').eq('store_id', lockedTenantId)
+          : sb.from('system_settings').select('*'),
+        lockedTenantId
+          ? sb.from('profiles').select('*').eq('store_id', lockedTenantId).order('created_at', { ascending: true })
+          : sb.from('profiles').select('*').order('created_at', { ascending: true }),
       ]);
 
       if (this.isResetting) {
@@ -1789,12 +1996,13 @@ class DatabaseEngine {
           this.data.electronicDocs
         );
       }
-      if (Array.isArray(internalDocsData) && internalDocsData.length > 0) {
+      if (Array.isArray(internalDocsData)) {
         this.data.internalDocs = this.mergeWithLocalPending(
           internalDocsData.map((d: any) => ({ ...d, store_id: d.store_id || DEFAULT_STORE_ID })),
           this.data.internalDocs
         );
-      } else if (this.data.sales.length > 0) {
+      }
+      if (this.data.internalDocs.length === 0 && this.data.sales.length > 0) {
         this.data.internalDocs = this.data.sales.map((s) => ({
           id: generateUUID(),
           store_id: s.store_id || DEFAULT_STORE_ID,
@@ -1846,6 +2054,10 @@ class DatabaseEngine {
         this.mergeRemoteProfiles(profsData);
       } else if (this.deletedProfileIds.size > 0) {
         this.data.profiles = this.data.profiles.filter((p) => !this.deletedProfileIds.has(p.id));
+      }
+
+      if (lockedTenantId) {
+        this.purgeNonTenantData(this.data, lockedTenantId);
       }
 
       this.ensureStoreResources(this.activeStoreId);
@@ -1979,22 +2191,29 @@ class DatabaseEngine {
   }
 
   public getSnapshot(): DatabaseSnapshot {
-    this.ensureStoreResources(this.activeStoreId);
-    const activeSettings = this.storeSettings[this.activeStoreId] || this.data.settings;
-    const profilesWithStore = this.data.profiles.map((p) => {
-      const stId = p.store_id || DEFAULT_STORE_ID;
-      const store = this.data.stores.find((s) => s.id === stId);
-      return {
-        ...p,
-        store_id: stId,
-        store_name: store?.name || p.store_name || DEFAULT_STORE.name,
-      };
-    });
+    const effectiveStoreId = this.lockedStoreId || this.activeStoreId;
+    const isLockedClient = Boolean(this.lockedStoreId && this.lockedStoreId !== DEFAULT_STORE_ID);
+    this.ensureStoreResources(effectiveStoreId);
+    const activeSettings = this.storeSettings[effectiveStoreId] || this.data.settings;
+    const visibleStores = isLockedClient
+      ? this.data.stores.filter((s) => s.id === effectiveStoreId)
+      : [...this.data.stores];
+    const profilesWithStore = this.data.profiles
+      .filter((p) => !isLockedClient || p.store_id === effectiveStoreId)
+      .map((p) => {
+        const stId = p.store_id || DEFAULT_STORE_ID;
+        const store = this.data.stores.find((s) => s.id === stId);
+        return {
+          ...p,
+          store_id: stId,
+          store_name: store?.name || p.store_name || DEFAULT_STORE.name,
+        };
+      });
 
     return {
-      stores: [...this.data.stores],
-      activeStoreId: this.activeStoreId,
-      settings: { ...activeSettings, store_id: this.activeStoreId },
+      stores: visibleStores,
+      activeStoreId: effectiveStoreId,
+      settings: { ...activeSettings, store_id: effectiveStoreId },
       categories: [...this.data.categories],
       profiles: profilesWithStore,
       automations: [...this.data.automations],
@@ -2054,8 +2273,13 @@ class DatabaseEngine {
     if (!cleanName) throw new Error('El nombre de la nueva tienda/organización es obligatorio.');
 
     const storeId = generateUUID();
-    const seq = this.data.stores.length + 1;
-    const code = `TDA-${String(seq).padStart(3, '0')}`.slice(0, 10);
+    const usedCodes = new Set(this.data.stores.map((s) => (s.code || '').toUpperCase()));
+    let seq = this.data.stores.length + 1;
+    let code = `TDA-${String(seq).padStart(3, '0')}`.slice(0, 10);
+    while (usedCodes.has(code.toUpperCase())) {
+      seq += 1;
+      code = `TDA-${String(seq).padStart(3, '0')}`.slice(0, 10);
+    }
     const nowIso = new Date().toISOString();
 
     const newStore: Store = {
@@ -2582,19 +2806,50 @@ class DatabaseEngine {
 
         const { data: upsertData, error: upsertErr } = await supabase
           .from('profiles')
-          .upsert(profilePayload)
+          .upsert(profilePayload, { onConflict: 'email' })
           .select()
           .maybeSingle();
 
-        if (upsertErr && (isColumnMissingError(upsertErr) || upsertErr.code === '23503')) {
-          const { store_id: _omit, ...fallbackPayload } = profilePayload;
-          const retry = await supabase.from('profiles').upsert(fallbackPayload).select().maybeSingle();
-          if (!retry.error && retry.data?.id) {
-            assignedId = retry.data.id;
-          }
-        } else if (!upsertErr && upsertData?.id) {
+        if (!upsertErr && upsertData?.id) {
           assignedId = upsertData.id;
+        } else if (upsertErr) {
+          console.warn('Supabase profile upsert notice:', upsertErr.message || upsertErr);
+          // Si falló por FK 23503 en store_id, re-asegurar la tienda en Supabase y reintentar CON store_id (NUNCA omitir store_id para otras organizaciones)
+          if (upsertErr.code === '23503' && targetStore) {
+            await this.upsertStoreToSupabase(
+              targetStore,
+              this.storeSettings[targetStoreId] || this.buildSettingsFromStore(targetStore)
+            );
+            const retryWithStore = await supabase
+              .from('profiles')
+              .upsert(profilePayload, { onConflict: 'email' })
+              .select()
+              .maybeSingle();
+            if (!retryWithStore.error && retryWithStore.data?.id) {
+              assignedId = retryWithStore.data.id;
+            }
+          } else if (isColumnMissingError(upsertErr) && targetStoreId === DEFAULT_STORE_ID) {
+            const { store_id: _omit, ...fallbackPayload } = profilePayload;
+            const retry = await supabase.from('profiles').upsert(fallbackPayload, { onConflict: 'email' }).select().maybeSingle();
+            if (!retry.error && retry.data?.id) {
+              assignedId = retry.data.id;
+            }
+          }
         }
+
+        // Garantizar explícitamente que el trigger on_auth_user_created no dejó store_id en NULL
+        await this.execSupabase(
+          'Supabase profile store_id enforce',
+          supabase
+            .from('profiles')
+            .update({
+              store_id: targetStoreId,
+              role: profileData.role,
+              full_name: profileData.full_name,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('email', emailClean)
+        );
       } catch (err) {
         console.warn('Supabase profile sync error:', err);
       }
@@ -3147,9 +3402,10 @@ class DatabaseEngine {
     const sb = supabase;
     const receiverId = this.resolveValidProfileId(visit.receiver_user_id);
     const encodedNotes = encodeVisitNotesWithMeta(visit.notes, visit);
+    const visitStoreId = visit.store_id || this.getActiveStoreId();
 
     const modernPayload: Record<string, any> = {
-      store_id: visit.store_id || this.activeStoreId,
+      store_id: visitStoreId,
       visit_number: visit.visit_number,
       supplier_id: visit.supplier_id,
       sales_rep_name: visit.sales_rep_name,
@@ -3175,6 +3431,7 @@ class DatabaseEngine {
     };
 
     const legacyInitialPayload: Record<string, any> = {
+      store_id: visitStoreId,
       visit_number: visit.visit_number,
       supplier_id: visit.supplier_id,
       sales_rep_name: visit.sales_rep_name,
@@ -3192,6 +3449,7 @@ class DatabaseEngine {
     };
 
     const legacySetupPayload: Record<string, any> = {
+      store_id: visitStoreId,
       visit_number: visit.visit_number,
       supplier_id: visit.supplier_id,
       sales_rep_name: visit.sales_rep_name,
@@ -3271,10 +3529,12 @@ class DatabaseEngine {
     const sb = supabase;
     const reporterId = this.resolveValidProfileId(incident.reported_by);
     const visitRef = isValidUUID(incident.visit_id) ? incident.visit_id : null;
+    const incStoreId = incident.store_id || this.getActiveStoreId();
 
     const payloads = [
       {
         id: incident.id,
+        store_id: incStoreId,
         incident_number: incident.incident_number,
         visit_id: visitRef,
         supplier_id: incident.supplier_id,
@@ -3289,6 +3549,7 @@ class DatabaseEngine {
       },
       {
         id: incident.id,
+        store_id: incStoreId,
         visit_id: visitRef,
         supplier_id: incident.supplier_id,
         product_id: incident.product_id,
@@ -3324,6 +3585,7 @@ class DatabaseEngine {
     const respId = this.resolveValidProfileId(replacement.responsible_user_id);
     const visitRef = isValidUUID(replacement.origin_visit_id) ? replacement.origin_visit_id : null;
     const incRef = isValidUUID(replacement.origin_incident_id) ? replacement.origin_incident_id : null;
+    const repStoreId = replacement.store_id || this.getActiveStoreId();
     const notesWithVisitTag = visitRef
       ? `${replacement.notes ? replacement.notes + ' ' : ''}[VISIT:${visitRef}]`
       : replacement.notes || null;
@@ -3331,6 +3593,7 @@ class DatabaseEngine {
     const payloads = [
       {
         id: replacement.id,
+        store_id: repStoreId,
         replacement_number: replacement.replacement_number,
         origin_visit_id: visitRef,
         origin_incident_id: incRef,
@@ -3347,6 +3610,7 @@ class DatabaseEngine {
       },
       {
         id: replacement.id,
+        store_id: repStoreId,
         replacement_number: replacement.replacement_number,
         origin_incident_id: incRef,
         supplier_id: replacement.supplier_id,
@@ -3680,9 +3944,11 @@ class DatabaseEngine {
 
     if (isSupabaseConfigured && supabase) {
       const sb = supabase;
+      const itemStoreId = newItem.store_id || this.getActiveStoreId();
       const payloads = [
         {
           id: newItem.id,
+          store_id: itemStoreId,
           visit_id: newItem.visit_id,
           product_id: newItem.product_id,
           declared_qty: newItem.declared_qty,
@@ -3700,6 +3966,7 @@ class DatabaseEngine {
         },
         {
           id: newItem.id,
+          store_id: itemStoreId,
           visit_id: newItem.visit_id,
           product_id: newItem.product_id,
           product_name: newItem.product_name || product.name,
@@ -4004,11 +4271,13 @@ class DatabaseEngine {
       const sb = supabase;
       const actorId = this.resolveValidProfileId(userId);
       const firstItem = returnRecord.items[0];
+      const retStoreId = returnRecord.store_id || this.getActiveStoreId();
       void (async () => {
         const res = await this.execSupabaseResult(
           'Supabase return insert',
           sb.from('supplier_returns').insert({
             id: returnRecord.id,
+            store_id: retStoreId,
             return_number: returnRecord.return_number,
             visit_id: isValidUUID(returnRecord.visit_id) ? returnRecord.visit_id : null,
             supplier_id: returnRecord.supplier_id,
@@ -4027,6 +4296,7 @@ class DatabaseEngine {
             'Supabase return insert fallback',
             sb.from('supplier_returns').insert({
               id: returnRecord.id,
+              store_id: retStoreId,
               return_number: returnRecord.return_number,
               visit_id: isValidUUID(returnRecord.visit_id) ? returnRecord.visit_id : null,
               supplier_id: returnRecord.supplier_id,
@@ -4145,11 +4415,13 @@ class DatabaseEngine {
     if (isSupabaseConfigured && supabase) {
       const sb = supabase;
       const actorId = this.resolveValidProfileId(userId);
+      const exchStoreId = exchange.store_id || this.getActiveStoreId();
       void (async () => {
         const res = await this.execSupabaseResult(
           'Supabase exchange insert',
           sb.from('supplier_exchanges').insert({
             id: exchange.id,
+            store_id: exchStoreId,
             exchange_number: exchange.exchange_number,
             visit_id: isValidUUID(exchange.visit_id) ? exchange.visit_id : null,
             supplier_id: exchange.supplier_id,
@@ -4166,6 +4438,7 @@ class DatabaseEngine {
             'Supabase exchange insert fallback',
             sb.from('supplier_exchanges').insert({
               id: exchange.id,
+              store_id: exchStoreId,
               exchange_number: exchange.exchange_number,
               visit_id: isValidUUID(exchange.visit_id) ? exchange.visit_id : null,
               supplier_id: exchange.supplier_id,
@@ -4728,9 +5001,9 @@ class DatabaseEngine {
     this.data.internalDocs.unshift(internalDoc);
 
     if (isSupabaseConfigured && supabase) {
-      void this.execSupabase(
-        'Supabase internal_documents insert error',
-        supabase.from('internal_documents').insert({
+      void this.insertSupabaseTenantRow(
+        'internal_documents',
+        {
           id: internalDoc.id,
           doc_number: internalDoc.doc_number,
           doc_type: internalDoc.doc_type,
@@ -4740,7 +5013,9 @@ class DatabaseEngine {
           recipient_name: internalDoc.recipient_name,
           total_amount: internalDoc.total_amount,
           details: internalDoc.details,
-        })
+        },
+        storeId,
+        internalDoc.id
       );
     }
 
@@ -5105,30 +5380,34 @@ class DatabaseEngine {
     if (!doc.id || doc.id.startsWith('sri-')) {
       doc.id = generateUUID();
     }
-    doc.store_id = doc.store_id || this.activeStoreId;
+    const docStoreId = doc.store_id || this.getActiveStoreId();
+    doc.store_id = docStoreId;
     this.data.electronicDocs.unshift(doc);
 
     if (isSupabaseConfigured && supabase) {
-      supabase.from('electronic_documents').insert({
-        id: doc.id,
-        doc_type: doc.doc_type,
-        environment: doc.environment,
-        emission_type: doc.emission_type,
-        establishment: doc.establishment,
-        emission_point: doc.emission_point,
-        sequential: doc.sequential,
-        access_key: doc.access_key,
-        customer_id: doc.customer_id && doc.customer_id.length > 20 ? doc.customer_id : null,
-        customer_name: doc.customer_name || null,
-        total_amount: doc.total_amount,
-        status: doc.status,
-        authorization_number: doc.authorization_number || null,
-        authorized_at: doc.authorized_at || null,
-        xml_content: doc.xml_content || null,
-        error_message: doc.error_message || null
-      }).then(({ error }) => {
-        if (error) console.warn('Supabase electronic doc insert error:', error);
-      });
+      void this.insertSupabaseTenantRow(
+        'electronic_documents',
+        {
+          id: doc.id,
+          doc_type: doc.doc_type,
+          environment: doc.environment,
+          emission_type: doc.emission_type,
+          establishment: doc.establishment,
+          emission_point: doc.emission_point,
+          sequential: doc.sequential,
+          access_key: doc.access_key,
+          customer_id: doc.customer_id && doc.customer_id.length > 20 ? doc.customer_id : null,
+          customer_name: doc.customer_name || null,
+          total_amount: doc.total_amount,
+          status: doc.status,
+          authorization_number: doc.authorization_number || null,
+          authorized_at: doc.authorized_at || null,
+          xml_content: doc.xml_content || null,
+          error_message: doc.error_message || null,
+        },
+        docStoreId,
+        doc.id
+      );
     }
 
     this.addAuditLog(userId, userName, 'EMISION_DOC_ELECTRONICO_SRI', 'Facturación Electrónica', doc.access_key, `Documento ${doc.sequential} estado: ${doc.status}`, null, doc);

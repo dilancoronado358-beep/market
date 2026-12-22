@@ -109,10 +109,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     if (user && !isMasterAdmin) {
       const assignedStore = user.store_id || DEFAULT_STORE_ID;
-      if (db.getActiveStoreId() !== assignedStore) {
-        db.setActiveStore(assignedStore);
-        setSnapshot(db.getSnapshot());
-      }
+      db.lockTenantStore(assignedStore);
+      setSnapshot(db.getSnapshot());
+    } else if (user && isMasterAdmin) {
+      db.clearTenantLock();
     }
   }, [user, isMasterAdmin]);
 

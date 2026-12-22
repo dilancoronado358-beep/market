@@ -387,6 +387,7 @@ describe('Pruebas E2E de Interfaz: Visitas de Proveedores y Buscador de Cliente 
       unmountNorteSettings();
 
       // 9. Volver como Administrador Maestro de MATRIZ-001 y eliminar "Market Sucursal Norte" desde Configuración
+      db.clearTenantLock();
       localStorage.setItem('erp_pos_ecuador_session', JSON.stringify(masterAdmin));
       db.setActiveStore(DEFAULT_STORE_ID);
       const { unmount: unmountDeleteOrg } = renderWithProviders(<SystemSettings />);
@@ -531,13 +532,111 @@ describe('Pruebas E2E de Interfaz: Visitas de Proveedores y Buscador de Cliente 
       expect(autoSusp.expiredBySchedule).toBe(true);
 
       // 5. En Configuración como Matriz se ven los controles de Anuncio / Plan y Anuncios Masivos
+      db.clearTenantLock();
       localStorage.setItem('erp_pos_ecuador_session', JSON.stringify(masterAdmin));
       db.setActiveStore(DEFAULT_STORE_ID);
       const { unmount: unmountSettings } = renderWithProviders(<SystemSettings />);
       expect(await screen.findByText(/Anuncios para las Demás Organizaciones/i)).toBeTruthy();
       expect(screen.getByTitle(/Configurar anuncio, prueba o corte programado de "Market Prueba 15D"/i)).toBeTruthy();
       unmountSettings();
+
+      // 6. Verificar bloqueo estricto de tenant (lockTenantStore):
+      //    Una organización cliente bloqueada JAMÁS puede cambiar a la Matriz ni ver filas con store_id vacío/Matriz
+      db.setActiveStore(DEFAULT_STORE_ID);
+      db.seedTestData();
+      expect(db.getSnapshot().products.length).toBeGreaterThan(0);
+
+      db.lockTenantStore(tiendaPrueba.id);
+      db.setActiveStore(DEFAULT_STORE_ID); // Intento forzado de saltar a Matriz debe ser ignorado
+      expect(db.getActiveStoreId()).toBe(tiendaPrueba.id);
+      const lockedSnap = db.getSnapshot();
+      expect(lockedSnap.activeStoreId).toBe(tiendaPrueba.id);
+      expect(lockedSnap.stores.map((s) => s.id)).toEqual([tiendaPrueba.id]);
+      expect(lockedSnap.profiles.every((p) => p.store_id === tiendaPrueba.id)).toBe(true);
+      expect(lockedSnap.products.length).toBe(0);
+      expect(lockedSnap.sales.length).toBe(0);
+      expect(lockedSnap.suppliers.length).toBe(0);
+      expect(lockedSnap.visits.length).toBe(0);
+      expect(lockedSnap.cashSessions.length).toBe(0);
+
+      // 7. Crear operaciones dentro de la organización cliente y verificar sellado estricto de store_id
+      const clientAdmin = adminPrueba!;
+      const prodCliente = await db.createProduct(
+        {
+          internal_code: 'CLI-001',
+          barcode: '7869990001112',
+          name: 'Producto Exclusivo Cliente B',
+          category_id: lockedSnap.categories[0].id,
+          unit_of_measure: 'unidad',
+          unit_purchase: 'unidad',
+          unit_conversion_ratio: 1,
+          cost_price: 1.5,
+          avg_cost: 1.5,
+          sale_price: 2.5,
+          iva_rate: 15,
+          min_stock: 2,
+          max_stock: 50,
+          is_active: true,
+        },
+        10,
+        clientAdmin.id,
+        clientAdmin.full_name
+      );
+      expect(prodCliente.store_id).toBe(tiendaPrueba.id);
+
+      const suppCliente = await db.createSupplier({
+        ruc: '1799998887001',
+        business_name: 'Proveedor Exclusivo Cliente B',
+        trade_name: 'Prov Cliente B',
+        city: 'Quito',
+        address: 'Av. Prueba',
+        payment_terms_days: 15,
+        lead_time_days: 2,
+        is_active: true,
+      });
+      expect(suppCliente.store_id).toBe(tiendaPrueba.id);
+
+      const kardexCliente = await db.executeKardexMovement({
+        productId: prodCliente.id,
+        movementType: 'ajuste_positivo',
+        quantityIn: 5,
+        quantityOut: 0,
+        unitCost: 1.5,
+        userId: clientAdmin.id,
+        userName: clientAdmin.full_name,
+        reason: 'Stock inicial tienda cliente',
+      });
+      expect(kardexCliente.store_id).toBe(tiendaPrueba.id);
+
+      const sessionCliente = db.openCashSession('CAJA-B', 100, 'Apertura Cliente B', clientAdmin.id, clientAdmin.full_name);
+      expect(sessionCliente.store_id).toBe(tiendaPrueba.id);
+
+      const saleCliente = await db.processSale(
+        {
+          customerId: db.getSnapshot().customers[0].id,
+          items: [{ productId: prodCliente.id, quantity: 1 }],
+          paymentMethod: 'efectivo',
+          amountPaid: 5,
+          sessionId: sessionCliente.id,
+        },
+        clientAdmin.id,
+        clientAdmin.full_name
+      );
+      expect(saleCliente.store_id).toBe(tiendaPrueba.id);
+      const afterOpsSnap = db.getSnapshot();
+      expect(afterOpsSnap.internalDocs.length).toBe(1);
+      expect(afterOpsSnap.internalDocs[0].store_id).toBe(tiendaPrueba.id);
+
+      // 8. Cerrar sesión debe limpiar toda la caché operativa en RAM (0 mezcla al cambiar de cuenta en el mismo navegador)
+      db.clearOperationalCacheOnLogout();
+      const postLogoutSnap = db.getSnapshot();
+      expect(postLogoutSnap.products.length).toBe(0);
+      expect(postLogoutSnap.sales.length).toBe(0);
+      expect(postLogoutSnap.suppliers.length).toBe(0);
+      expect(postLogoutSnap.cashSessions.length).toBe(0);
+      expect(postLogoutSnap.internalDocs.length).toBe(0);
     } finally {
+      db.clearTenantLock();
       await db.deleteStore(tiendaPrueba.id, { deleteAssignedUsers: true }, masterAdmin.id, masterAdmin.full_name);
       localStorage.removeItem('erp_pos_ecuador_session');
       db.setActiveStore(DEFAULT_STORE_ID);
